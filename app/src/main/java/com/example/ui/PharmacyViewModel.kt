@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -17,6 +18,10 @@ import com.example.data.model.expiryStatus
 import com.example.data.model.isSameDay
 import com.example.data.model.matchesQuery
 import com.example.data.model.stockStatus
+import com.example.data.remote.CloudAuthUser
+import com.example.data.remote.CloudSyncState
+import com.example.data.remote.FirestoreSyncManager
+import com.example.data.remote.GoogleAuthManager
 import com.example.data.repository.PharmacyRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,7 +41,7 @@ enum class AppTab(val label: String) {
   DASHBOARD("Dashboard"),
   INVENTORY("Inventory"),
   POS("POS Billing"),
-  ADMIN("Audit & Backup"),
+  ADMIN("Settings"),
 }
 
 enum class InventoryFilter(val label: String) {
@@ -58,6 +63,12 @@ data class SecurityState(
     const val INACTIVITY_TIMEOUT_SECONDS = 5 * 60
   }
 }
+
+data class CloudAccountUiState(
+  val user: CloudAuthUser? = null,
+  val syncState: CloudSyncState = CloudSyncState.SignedOut,
+  val isAuthBusy: Boolean = false,
+)
 
 data class DashboardState(
   val totalMedicines: Int = 0,
@@ -102,6 +113,8 @@ data class PosState(
 
 class PharmacyViewModel(
   private val repository: PharmacyRepository,
+  private val googleAuthManager: GoogleAuthManager? = null,
+  private val syncManager: FirestoreSyncManager? = null,
 ) : ViewModel() {
 
   private val _securityState = MutableStateFlow(SecurityState())
@@ -109,6 +122,19 @@ class PharmacyViewModel(
 
   private val _activeTab = MutableStateFlow(AppTab.DASHBOARD)
   val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
+
+  private val _isAuthBusy = MutableStateFlow(false)
+  private val _authUser = MutableStateFlow<CloudAuthUser?>(googleAuthManager?.currentUser())
+
+  val cloudAccountState: StateFlow<CloudAccountUiState> =
+    combine(
+        _authUser,
+        syncManager?.syncState ?: MutableStateFlow(CloudSyncState.SignedOut),
+        _isAuthBusy,
+      ) { user, sync, busy ->
+        CloudAccountUiState(user = user, syncState = sync, isAuthBusy = busy)
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CloudAccountUiState())
 
   private val _inventoryQuery = MutableStateFlow("")
   private val _inventoryFilter = MutableStateFlow(InventoryFilter.ALL)
@@ -127,6 +153,7 @@ class PharmacyViewModel(
 
   @Volatile private var lastActivityMillis: Long = System.currentTimeMillis()
   private var inactivityJob: Job? = null
+  private val seedJob: Job
 
   private val medicinesFlow = repository.medicines
   private val invoicesFlow = repository.invoices
@@ -261,10 +288,84 @@ class PharmacyViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosState())
 
   init {
-    viewModelScope.launch { repository.ensureSeeded() }
+    seedJob = viewModelScope.launch { repository.ensureSeeded() }
     viewModelScope.launch {
       repository.pinConfig.collect { config ->
         _securityState.update { it.copy(pinConfig = config) }
+      }
+    }
+    googleAuthManager?.let { auth ->
+      viewModelScope.launch {
+        auth.authState.collect { user ->
+          _authUser.value = user
+          if (user != null) {
+            seedJob.join()
+            syncManager?.startSync(user.uid)
+          } else {
+            syncManager?.stopSync()
+          }
+        }
+      }
+    }
+  }
+
+  fun attemptAutoSignIn(activityContext: Context) {
+    val auth = googleAuthManager ?: return
+    if (_authUser.value != null) return
+    viewModelScope.launch {
+      auth.attemptAutoSignIn(activityContext)
+    }
+  }
+
+  fun signInWithGoogle(activityContext: Context) {
+    recordUserActivity()
+    val auth = googleAuthManager ?: return
+    if (_isAuthBusy.value) return
+    viewModelScope.launch {
+      _isAuthBusy.value = true
+      try {
+        auth
+          .signInWithGoogle(activityContext)
+          .onSuccess { user ->
+            emitMessage("Signed in as ${user.email.ifBlank { user.displayName }} • Syncing cloud data")
+          }
+          .onFailure { err ->
+            emitMessage(err.message ?: "Google Sign-In failed")
+          }
+      } finally {
+        _isAuthBusy.value = false
+      }
+    }
+  }
+
+  fun syncNow() {
+    recordUserActivity()
+    val sync = syncManager ?: return
+    if (_authUser.value == null) {
+      emitMessage("Sign in with Google first to sync with Firestore")
+      return
+    }
+    viewModelScope.launch {
+      sync
+        .syncOnce()
+        .onSuccess { emitMessage("Cloud Firestore sync completed") }
+        .onFailure { err -> emitMessage("Sync failed: ${err.message ?: "Check network & rules"}") }
+    }
+  }
+
+  fun signOutGoogle() {
+    recordUserActivity()
+    val auth = googleAuthManager ?: return
+    if (_isAuthBusy.value) return
+    viewModelScope.launch {
+      _isAuthBusy.value = true
+      try {
+        auth.signOut {
+          syncManager?.stopSync()
+        }
+        emitMessage("Signed out of Google Cloud Sync. Offline Room data preserved.")
+      } finally {
+        _isAuthBusy.value = false
       }
     }
   }
@@ -370,7 +471,7 @@ class PharmacyViewModel(
     recordUserActivity()
     val role = _securityState.value.activeRole ?: return
     if (tab == AppTab.ADMIN && role != UserRole.OWNER) {
-      emitMessage("Owner access required for Audit & Backup")
+      emitMessage("Owner access required for Settings & Cloud Sync")
       return
     }
     _activeTab.value = tab
@@ -566,9 +667,7 @@ class PharmacyViewModel(
           _previewInvoice.value = invoice
           emitMessage("Invoice ${invoice.invoiceNumber} generated")
         }
-        .onFailure { err ->
-          emitMessage(err.message ?: "Failed to generate bill")
-        }
+        .onFailure { err -> emitMessage(err.message ?: "Failed to generate bill") }
     }
   }
 
@@ -672,11 +771,13 @@ class PharmacyViewModel(
 
 class PharmacyViewModelFactory(
   private val repository: PharmacyRepository,
+  private val googleAuthManager: GoogleAuthManager? = null,
+  private val syncManager: FirestoreSyncManager? = null,
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
     if (modelClass.isAssignableFrom(PharmacyViewModel::class.java)) {
-      return PharmacyViewModel(repository) as T
+      return PharmacyViewModel(repository, googleAuthManager, syncManager) as T
     }
     throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
   }

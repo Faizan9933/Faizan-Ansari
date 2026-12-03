@@ -1,7 +1,9 @@
 package com.example.data.local
 
 object SeedData {
-  fun initialMedicines(now: Long = System.currentTimeMillis()): List<MedicineEntity> =
+  const val SEED_BASELINE_MILLIS = 1_700_000_000_000L
+
+  fun initialMedicines(now: Long = SEED_BASELINE_MILLIS): List<MedicineEntity> =
     listOf(
       MedicineEntity(
         brandName = "Aciloc 150",

@@ -26,15 +26,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -76,8 +76,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.MedicineEntity
 import com.example.data.local.PharmacyDatabase
 import com.example.data.local.PinPreferences
+import com.example.data.model.InvoiceItem
 import com.example.data.model.UserRole
+import com.example.data.remote.FirestoreSyncManager
+import com.example.data.remote.GoogleAuthManager
 import com.example.data.repository.PharmacyRepository
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import com.example.ui.AppTab
 import com.example.ui.PharmacyViewModel
 import com.example.ui.PharmacyViewModelFactory
@@ -107,9 +112,22 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
 
     val database = PharmacyDatabase.getInstance(applicationContext)
+    val dao = database.pharmacyDao()
     val pinPrefs = PinPreferences(applicationContext)
-    val repository = PharmacyRepository(database.pharmacyDao(), pinPrefs)
-    val factory = PharmacyViewModelFactory(repository)
+    val moshi = Moshi.Builder().build()
+    val itemsAdapter =
+      moshi.adapter<List<InvoiceItem>>(
+        Types.newParameterizedType(List::class.java, InvoiceItem::class.java)
+      )
+    val syncManager =
+      FirestoreSyncManager(
+        appContext = applicationContext,
+        dao = dao,
+        serializeItems = { items -> itemsAdapter.toJson(items) },
+      )
+    val googleAuthManager = GoogleAuthManager(applicationContext)
+    val repository = PharmacyRepository(dao, pinPrefs, syncManager)
+    val factory = PharmacyViewModelFactory(repository, googleAuthManager, syncManager)
 
     setContent {
       FaizanPharmacyTheme {
@@ -133,6 +151,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
   val inventoryState by viewModel.inventoryState.collectAsStateWithLifecycle()
   val posState by viewModel.posState.collectAsStateWithLifecycle()
   val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+  val cloudAccountState by viewModel.cloudAccountState.collectAsStateWithLifecycle()
 
   var showSplash by rememberSaveable { mutableStateOf(true) }
   var showAddEditor by remember { mutableStateOf(false) }
@@ -142,6 +161,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
   var deletingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
 
   LaunchedEffect(Unit) {
+    viewModel.attemptAutoSignIn(context)
     viewModel.messages.collect { msg ->
       snackbarHostState.showSnackbar(msg)
     }
@@ -470,6 +490,10 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                   AdminScreen(
                     pinConfig = securityState.pinConfig,
                     auditLogs = auditLogs,
+                    cloudAccountState = cloudAccountState,
+                    onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                    onGoogleSignOut = viewModel::signOutGoogle,
+                    onSyncNow = viewModel::syncNow,
                     onUpdatePins = viewModel::updatePins,
                     onBackupJson = {
                       val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
@@ -583,5 +607,5 @@ private fun tabIcon(tab: AppTab, selected: Boolean) =
     AppTab.DASHBOARD -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
     AppTab.INVENTORY -> if (selected) Icons.Filled.Inventory2 else Icons.Outlined.Inventory2
     AppTab.POS -> if (selected) Icons.Filled.PointOfSale else Icons.Outlined.PointOfSale
-    AppTab.ADMIN -> if (selected) Icons.Filled.AdminPanelSettings else Icons.Outlined.AdminPanelSettings
+    AppTab.ADMIN -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
   }

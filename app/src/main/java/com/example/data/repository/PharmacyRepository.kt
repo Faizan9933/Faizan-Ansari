@@ -12,6 +12,7 @@ import com.example.data.model.InvoiceItem
 import com.example.data.model.PharmacyBackupPayload
 import com.example.data.model.UserRole
 import com.example.data.model.formatInr
+import com.example.data.remote.FirestoreSyncManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import java.text.SimpleDateFormat
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.withLock
 class PharmacyRepository(
   private val dao: PharmacyDao,
   private val pinPreferences: PinPreferences,
+  private val syncManager: FirestoreSyncManager? = null,
 ) {
   private val seedMutex = Mutex()
   private val moshi = Moshi.Builder().build()
@@ -36,12 +38,14 @@ class PharmacyRepository(
   val auditLogs: Flow<List<AuditLogEntity>> = dao.observeAuditLogs()
   val pinConfig: Flow<PinConfig> = pinPreferences.pinConfig
 
+  fun serializeInvoiceItems(items: List<InvoiceItem>): String = invoiceItemsAdapter.toJson(items)
+
   suspend fun ensureSeeded() {
     seedMutex.withLock {
       val now = System.currentTimeMillis()
       val existingCount = dao.countMedicines()
       if (existingCount == 0) {
-        val allSeed = SeedData.initialMedicines(now)
+        val allSeed = SeedData.initialMedicines(SeedData.SEED_BASELINE_MILLIS)
         dao.insertMedicines(allSeed)
         pinPreferences.setCatalogVersion(CURRENT_CATALOG_VERSION)
         dao.insertAuditLog(
@@ -53,10 +57,12 @@ class PharmacyRepository(
           )
         )
       } else if (pinPreferences.getCatalogVersion() < CURRENT_CATALOG_VERSION) {
-        val existingNames = dao.getAllMedicinesOnce().map { it.brandName.trim().lowercase(Locale.ROOT) }.toSet()
-        val missing = SeedData.initialMedicines(now).filter {
-          it.brandName.trim().lowercase(Locale.ROOT) !in existingNames
-        }
+        val existingNames =
+          dao.getAllMedicinesOnce().map { it.brandName.trim().lowercase(Locale.ROOT) }.toSet()
+        val missing =
+          SeedData.initialMedicines(SeedData.SEED_BASELINE_MILLIS).filter {
+            it.brandName.trim().lowercase(Locale.ROOT) !in existingNames
+          }
         if (missing.isNotEmpty()) {
           dao.insertMedicines(missing)
           dao.insertAuditLog(
@@ -79,28 +85,33 @@ class PharmacyRepository(
 
   suspend fun saveMedicine(medicine: MedicineEntity, role: UserRole) {
     val isNew = medicine.id == 0L
+    val previousBrand = if (!isNew) dao.getMedicineById(medicine.id)?.brandName else null
     val now = System.currentTimeMillis()
     val updated = medicine.copy(updatedAt = now)
     if (isNew) {
-      dao.insertMedicine(updated)
+      val insertedId = dao.insertMedicine(updated)
       dao.insertAuditLog(
         AuditLogEntity(
           actionType = "STOCK_ADDED",
-          description = "Added ${updated.brandName} (${updated.dosageForm}, Qty ${updated.packQuantity}, ${updated.rackLocation}, MRP ${formatInr(updated.mrp)})",
+          description =
+            "Added ${updated.brandName} (${updated.dosageForm}, Qty ${updated.packQuantity}, ${updated.rackLocation}, MRP ${formatInr(updated.mrp)})",
           role = role.badgeLabel,
           timestamp = now,
         )
       )
+      syncManager?.pushMedicineUpsert(updated.copy(id = insertedId))
     } else {
       dao.updateMedicine(updated)
       dao.insertAuditLog(
         AuditLogEntity(
           actionType = "STOCK_UPDATED",
-          description = "Updated ${updated.brandName} (Qty ${updated.packQuantity}, ${updated.rackLocation}, Exp ${updated.expiryMonthYear}, MRP ${formatInr(updated.mrp)})",
+          description =
+            "Updated ${updated.brandName} (Qty ${updated.packQuantity}, ${updated.rackLocation}, Exp ${updated.expiryMonthYear}, MRP ${formatInr(updated.mrp)})",
           role = role.badgeLabel,
           timestamp = now,
         )
       )
+      syncManager?.pushMedicineUpsert(updated, previousBrandName = previousBrand)
     }
   }
 
@@ -108,7 +119,8 @@ class PharmacyRepository(
     if (addQuantity <= 0) return
     val now = System.currentTimeMillis()
     val newQty = medicine.packQuantity + addQuantity
-    dao.updateMedicine(medicine.copy(packQuantity = newQty, updatedAt = now))
+    val updated = medicine.copy(packQuantity = newQty, updatedAt = now)
+    dao.updateMedicine(updated)
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "STOCK_RESTOCKED",
@@ -117,6 +129,7 @@ class PharmacyRepository(
         timestamp = now,
       )
     )
+    syncManager?.pushMedicineUpsert(updated)
   }
 
   suspend fun updateMrpAndExpiry(
@@ -127,21 +140,24 @@ class PharmacyRepository(
     role: UserRole,
   ) {
     val now = System.currentTimeMillis()
-    val updated = medicine.copy(
-      mrp = newMrp,
-      expiryMonthYear = newExpiryMmYy.trim(),
-      batchNo = newBatchNo.trim(),
-      updatedAt = now,
-    )
+    val updated =
+      medicine.copy(
+        mrp = newMrp,
+        expiryMonthYear = newExpiryMmYy.trim(),
+        batchNo = newBatchNo.trim(),
+        updatedAt = now,
+      )
     dao.updateMedicine(updated)
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "MRP_EXPIRY_UPDATED",
-        description = "Updated ${updated.brandName}: MRP ${formatInr(updated.mrp)}, Exp ${updated.expiryMonthYear}, Batch ${updated.batchNo}",
+        description =
+          "Updated ${updated.brandName}: MRP ${formatInr(updated.mrp)}, Exp ${updated.expiryMonthYear}, Batch ${updated.batchNo}",
         role = role.badgeLabel,
         timestamp = now,
       )
     )
+    syncManager?.pushMedicineUpsert(updated)
   }
 
   suspend fun returnExpiryStock(
@@ -154,17 +170,20 @@ class PharmacyRepository(
     val actualReturn = returnQty.coerceAtMost(medicine.packQuantity)
     val now = System.currentTimeMillis()
     val remainingQty = medicine.packQuantity - actualReturn
-    dao.updateMedicine(medicine.copy(packQuantity = remainingQty, updatedAt = now))
+    val updated = medicine.copy(packQuantity = remainingQty, updatedAt = now)
+    dao.updateMedicine(updated)
     val creditValue = actualReturn * medicine.mrp
     val note = reason.trim().ifEmpty { "Supplier expiry return" }
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "EXPIRY_BACK_RETURN",
-        description = "Expiry Back: Returned $actualReturn packs of ${medicine.brandName} (Exp ${medicine.expiryMonthYear}, Credit ${formatInr(creditValue)}) • $note",
+        description =
+          "Expiry Back: Returned $actualReturn packs of ${medicine.brandName} (Exp ${medicine.expiryMonthYear}, Credit ${formatInr(creditValue)}) • $note",
         role = role.badgeLabel,
         timestamp = now,
       )
     )
+    syncManager?.pushMedicineUpsert(updated)
   }
 
   suspend fun deleteMedicine(medicine: MedicineEntity, role: UserRole) {
@@ -178,6 +197,7 @@ class PharmacyRepository(
         timestamp = now,
       )
     )
+    syncManager?.pushMedicineDelete(medicine.brandName)
   }
 
   suspend fun createBill(
@@ -193,46 +213,58 @@ class PharmacyRepository(
     val discountAmount = subtotal * (cleanDiscount / 100.0)
     val grandTotal = (subtotal - discountAmount).coerceAtLeast(0.0)
 
-    val invoiceItems = cartItems.map { item ->
-      InvoiceItem(
-        medicineId = item.medicine.id,
-        brandName = item.medicine.brandName,
-        dosageForm = item.medicine.dosageForm,
-        rackLocation = item.medicine.rackLocation,
-        batchNo = item.medicine.batchNo,
-        mrp = item.medicine.mrp,
-        quantity = item.quantity,
-        lineTotal = item.lineTotal,
-      )
-    }
+    val invoiceItems =
+      cartItems.map { item ->
+        InvoiceItem(
+          medicineId = item.medicine.id,
+          brandName = item.medicine.brandName,
+          dosageForm = item.medicine.dosageForm,
+          rackLocation = item.medicine.rackLocation,
+          batchNo = item.medicine.batchNo,
+          mrp = item.medicine.mrp,
+          quantity = item.quantity,
+          lineTotal = item.lineTotal,
+        )
+      }
 
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
     val invoiceNo = "FMS-$stamp"
     val cleanCustomer = customerName.trim().ifEmpty { "Walk-in Customer" }
     val cleanMobile = customerMobile.trim()
 
-    val invoice = SaleInvoiceEntity(
-      invoiceNumber = invoiceNo,
-      customerName = cleanCustomer,
-      customerMobile = cleanMobile,
-      itemsJson = invoiceItemsAdapter.toJson(invoiceItems),
-      subtotal = subtotal,
-      discountPercent = cleanDiscount,
-      discountAmount = discountAmount,
-      grandTotal = grandTotal,
-      createdByRole = role.badgeLabel,
-      createdAt = now,
-    )
+    val invoice =
+      SaleInvoiceEntity(
+        invoiceNumber = invoiceNo,
+        customerName = cleanCustomer,
+        customerMobile = cleanMobile,
+        itemsJson = invoiceItemsAdapter.toJson(invoiceItems),
+        subtotal = subtotal,
+        discountPercent = cleanDiscount,
+        discountAmount = discountAmount,
+        grandTotal = grandTotal,
+        createdByRole = role.badgeLabel,
+        createdAt = now,
+      )
 
     val deductions = cartItems.associate { it.medicine.id to it.quantity }
-    val audit = AuditLogEntity(
-      actionType = "BILL_CREATED",
-      description = "Bill $invoiceNo for $cleanCustomer • ${cartItems.sumOf { it.quantity }} items • Total ${formatInr(grandTotal)}",
-      role = role.badgeLabel,
-      timestamp = now,
-    )
+    val audit =
+      AuditLogEntity(
+        actionType = "BILL_CREATED",
+        description =
+          "Bill $invoiceNo for $cleanCustomer • ${cartItems.sumOf { it.quantity }} items • Total ${formatInr(grandTotal)}",
+        role = role.badgeLabel,
+        timestamp = now,
+      )
     val insertedId = dao.completeSaleTransaction(deductions, invoice, audit)
-    return invoice.copy(id = insertedId)
+    val savedInvoice = invoice.copy(id = insertedId)
+
+    syncManager?.let { sync ->
+      sync.pushBill(savedInvoice, invoiceItems)
+      val updatedMeds = deductions.keys.mapNotNull { dao.getMedicineById(it) }
+      sync.pushMedicinesBatch(updatedMeds)
+    }
+
+    return savedInvoice
   }
 
   fun parseInvoiceItems(itemsJson: String): List<InvoiceItem> =
@@ -257,15 +289,16 @@ class PharmacyRepository(
     for (med in list) {
       sb.appendLine(
         listOf(
-          csvEscape(med.brandName),
-          csvEscape(med.saltComposition),
-          csvEscape(med.dosageForm),
-          csvEscape(med.rackLocation),
-          csvEscape(med.batchNo),
-          csvEscape(med.expiryMonthYear),
-          med.packQuantity.toString(),
-          String.format(Locale.US, "%.2f", med.mrp),
-        ).joinToString(",")
+            csvEscape(med.brandName),
+            csvEscape(med.saltComposition),
+            csvEscape(med.dosageForm),
+            csvEscape(med.rackLocation),
+            csvEscape(med.batchNo),
+            csvEscape(med.expiryMonthYear),
+            med.packQuantity.toString(),
+            String.format(Locale.US, "%.2f", med.mrp),
+          )
+          .joinToString(",")
       )
     }
     dao.insertAuditLog(
@@ -313,30 +346,34 @@ class PharmacyRepository(
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "CSV_IMPORTED",
-        description = "Imported ${imported.size} medicines from CSV ($addedCount added, $updatedCount updated)",
+        description =
+          "Imported ${imported.size} medicines from CSV ($addedCount added, $updatedCount updated)",
         role = role.badgeLabel,
         timestamp = now,
       )
     )
+    syncManager?.pushMedicinesBatch(toInsert + toUpdate)
     "Imported ${imported.size} medicines ($addedCount new, $updatedCount updated)"
   }
 
   suspend fun exportJsonBackup(role: UserRole): String {
     val now = System.currentTimeMillis()
     val pins = pinPreferences.getPinConfigOnce()
-    val payload = PharmacyBackupPayload(
-      version = 1,
-      exportedAt = now,
-      ownerPin = pins.ownerPin,
-      staffPin = pins.staffPin,
-      medicines = dao.getAllMedicinesOnce(),
-      invoices = dao.getAllInvoicesOnce(),
-      auditLogs = dao.getAllAuditLogsOnce(),
-    )
+    val payload =
+      PharmacyBackupPayload(
+        version = 1,
+        exportedAt = now,
+        ownerPin = pins.ownerPin,
+        staffPin = pins.staffPin,
+        medicines = dao.getAllMedicinesOnce(),
+        invoices = dao.getAllInvoicesOnce(),
+        auditLogs = dao.getAllAuditLogsOnce(),
+      )
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "BACKUP_EXPORTED",
-        description = "Created full JSON backup (${payload.medicines.size} meds, ${payload.invoices.size} bills)",
+        description =
+          "Created full JSON backup (${payload.medicines.size} meds, ${payload.invoices.size} bills)",
         role = role.badgeLabel,
         timestamp = now,
       )
@@ -345,27 +382,41 @@ class PharmacyRepository(
   }
 
   suspend fun restoreJsonBackup(jsonText: String, role: UserRole): Result<String> = runCatching {
-    val payload = backupAdapter.fromJson(jsonText)
-      ?: throw IllegalArgumentException("Invalid JSON backup format")
-    val ownerPin = payload.ownerPin.takeIf { it.length == 4 && it.all(Char::isDigit) } ?: PinConfig.DEFAULT_OWNER_PIN
-    val staffPin = payload.staffPin.takeIf { it.length == 4 && it.all(Char::isDigit) } ?: PinConfig.DEFAULT_STAFF_PIN
+    val payload =
+      backupAdapter.fromJson(jsonText)
+        ?: throw IllegalArgumentException("Invalid JSON backup format")
+    val ownerPin =
+      payload.ownerPin.takeIf { it.length == 4 && it.all(Char::isDigit) }
+        ?: PinConfig.DEFAULT_OWNER_PIN
+    val staffPin =
+      payload.staffPin.takeIf { it.length == 4 && it.all(Char::isDigit) }
+        ?: PinConfig.DEFAULT_STAFF_PIN
     if (ownerPin == staffPin) {
       throw IllegalArgumentException("Backup contains identical Owner & Staff PINs")
     }
     val now = System.currentTimeMillis()
-    val restoreAudit = AuditLogEntity(
-      actionType = "DATA_RESTORED",
-      description = "Restored JSON backup (${payload.medicines.size} medicines, ${payload.invoices.size} bills)",
-      role = role.badgeLabel,
-      timestamp = now,
-    )
+    val restoreAudit =
+      AuditLogEntity(
+        actionType = "DATA_RESTORED",
+        description =
+          "Restored JSON backup (${payload.medicines.size} medicines, ${payload.invoices.size} bills)",
+        role = role.badgeLabel,
+        timestamp = now,
+      )
+    val stampedMeds = payload.medicines.map { it.copy(updatedAt = now) }
     dao.restoreBackupTransaction(
-      medicines = payload.medicines,
+      medicines = stampedMeds,
       invoices = payload.invoices,
       auditLogs = payload.auditLogs,
       restoreAudit = restoreAudit,
     )
     pinPreferences.updatePins(ownerPin, staffPin)
+    syncManager?.let { sync ->
+      sync.pushMedicinesBatch(stampedMeds)
+      for (invoice in payload.invoices) {
+        sync.pushBill(invoice, parseInvoiceItems(invoice.itemsJson))
+      }
+    }
     "Restored ${payload.medicines.size} medicines & ${payload.invoices.size} bills"
   }
 

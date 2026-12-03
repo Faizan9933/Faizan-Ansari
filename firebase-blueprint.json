@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "Medicine": {
+      "title": "Medicine",
+      "description": "Pharmacy inventory medicine item including storage rack location, batch, expiry, quantity, and MRP.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "brandName": { "type": "string", "description": "Medicine brand name." },
+        "saltComposition": { "type": "string", "description": "Active salt composition." },
+        "dosageForm": { "type": "string", "description": "Dosage form (Tablet, Syrup, Injection, etc.)." },
+        "rackLocation": { "type": "string", "description": "Physical storage rack/shelf location." },
+        "batchNo": { "type": "string", "description": "Batch number." },
+        "packQuantity": { "type": "integer", "description": "Available pack count." },
+        "expiryMonthYear": { "type": "string", "description": "Expiry date in MM/YY format." },
+        "mrp": { "type": "number", "description": "Maximum Retail Price in INR." },
+        "updatedAtMillis": { "type": "integer", "description": "Client update timestamp in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "userId",
+        "brandName",
+        "saltComposition",
+        "dosageForm",
+        "rackLocation",
+        "batchNo",
+        "packQuantity",
+        "expiryMonthYear",
+        "mrp",
+        "updatedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "POS customer billing invoice synchronized from Room offline sales.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "invoiceNumber": { "type": "string", "description": "Unique invoice number." },
+        "customerName": { "type": "string", "description": "Customer name." },
+        "customerMobile": { "type": "string", "description": "Customer mobile number." },
+        "items": { "type": "array", "description": "Line items sold in this invoice." },
+        "subtotal": { "type": "number", "description": "Subtotal before discount." },
+        "discountPercent": { "type": "number", "description": "Applied discount percentage." },
+        "discountAmount": { "type": "number", "description": "Discount amount in INR." },
+        "grandTotal": { "type": "number", "description": "Final payable amount in INR." },
+        "createdByRole": { "type": "string", "description": "Store role that created the bill (OWNER/STAFF)." },
+        "createdAtMillis": { "type": "integer", "description": "Client bill timestamp in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "userId",
+        "invoiceNumber",
+        "customerName",
+        "customerMobile",
+        "items",
+        "subtotal",
+        "discountPercent",
+        "discountAmount",
+        "grandTotal",
+        "createdByRole",
+        "createdAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/medicines/{medicineId}": {
+      "schema": { "$ref": "#/entities/Medicine" },
+      "description": "User-scoped pharmacy medicine inventory synced with Room."
+    },
+    "/users/{userId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "User-scoped POS billing records synced with Room."
+    }
+  }
+}

@@ -115,4 +115,32 @@ class PharmacyLogicTest {
     assertTrue(receipt.contains("Rahul Sharma"))
     assertTrue(formatInr(90.0).contains("90"))
   }
+
+  @Test
+  fun firestoreDocIdsAndWriteMapsOmitDocumentId() {
+    val med = com.example.data.local.MedicineEntity(
+      id = 42L,
+      brandName = "Augmentin 625 Duo",
+      saltComposition = "Amoxycillin 500mg + Clavulanic Acid 125mg",
+      dosageForm = "Tablet",
+      rackLocation = "Rack A-1",
+      batchNo = "AUG7712",
+      packQuantity = 14,
+      expiryMonthYear = "06/27",
+      mrp = 205.0,
+      updatedAt = 1796297214000L,
+    )
+    assertEquals("augmentin_625_duo", com.example.data.remote.FirestoreKeyUtils.medicineDocId(med.brandName))
+    assertEquals("FMS-20261203-001", com.example.data.remote.FirestoreKeyUtils.billDocId("FMS-20261203-001"))
+
+    val createMap = com.example.data.remote.FirestoreKeyUtils.run { med.toFirestoreCreateMap("uid_123") }
+    assertTrue(!createMap.containsKey("id"))
+    assertEquals("uid_123", createMap["userId"])
+    assertEquals("Rack A-1", createMap["rackLocation"])
+
+    val updateMap = com.example.data.remote.FirestoreKeyUtils.run { med.toFirestoreUpdateMap() }
+    assertTrue(!updateMap.containsKey("id"))
+    assertTrue(!updateMap.containsKey("userId"))
+    assertTrue(!updateMap.containsKey("createdAt"))
+  }
 }

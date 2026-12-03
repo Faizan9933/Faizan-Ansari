@@ -17,14 +17,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,12 +57,18 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.PinConfig
 import com.example.data.model.UserRole
 import com.example.data.model.formatShortDate
+import com.example.data.remote.CloudSyncState
+import com.example.ui.CloudAccountUiState
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
 fun AdminScreen(
   pinConfig: PinConfig,
   auditLogs: List<AuditLogEntity>,
+  cloudAccountState: CloudAccountUiState,
+  onGoogleSignIn: () -> Unit,
+  onGoogleSignOut: () -> Unit,
+  onSyncNow: () -> Unit,
   onUpdatePins: (String, String) -> Unit,
   onBackupJson: () -> Unit,
   onRestoreJson: () -> Unit,
@@ -75,6 +89,172 @@ fun AdminScreen(
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
+    // Cloud Sync & Google Sign-In Settings Card
+    item {
+      Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          val user = cloudAccountState.user
+          val syncState = cloudAccountState.syncState
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector =
+                  when {
+                    user == null -> Icons.Filled.CloudOff
+                    syncState is CloudSyncState.Syncing -> Icons.Filled.CloudSync
+                    else -> Icons.Filled.CloudDone
+                  },
+                contentDescription = null,
+                tint =
+                  if (user != null) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Text("Cloud Sync & Google Account", style = MaterialTheme.typography.titleMedium)
+            }
+
+            Surface(
+              color =
+                if (user != null) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant,
+              shape = RoundedCornerShape(8.dp),
+            ) {
+              Text(
+                text = if (user != null) "CLOUD ON" else "OFFLINE ONLY",
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall,
+                color =
+                  if (user != null) MaterialTheme.colorScheme.onPrimaryContainer
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
+          }
+
+          if (user == null) {
+            Text(
+              text =
+                "The store database runs 100% offline in Room. Sign in with Google to sync medicines, rack locations, and bills with Cloud Firestore.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+              onClick = onGoogleSignIn,
+              enabled = !cloudAccountState.isAuthBusy,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .minimumInteractiveComponentSize()
+                  .testTag("google_sign_in_btn"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              if (cloudAccountState.isAuthBusy) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              } else {
+                Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+              }
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Sign in with Google", style = MaterialTheme.typography.labelLarge)
+            }
+          } else {
+            Surface(
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Text(
+                  text = user.displayName,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                )
+                if (user.email.isNotBlank()) {
+                  Text(
+                    text = user.email,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                val statusLabel =
+                  when (syncState) {
+                    CloudSyncState.SignedOut -> "Preparing sync..."
+                    CloudSyncState.Syncing -> "Syncing medicines, racks & bills with Firestore..."
+                    is CloudSyncState.Synced ->
+                      "Synced ${syncState.syncedMedicines} medicines & ${syncState.syncedBills} bills • ${formatShortDate(syncState.lastSyncedAt)}"
+                    is CloudSyncState.Error -> "Sync notice: ${syncState.message}"
+                  }
+                Text(
+                  text = statusLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color =
+                    if (syncState is CloudSyncState.Error) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Button(
+                onClick = onSyncNow,
+                enabled = !cloudAccountState.isAuthBusy && syncState !is CloudSyncState.Syncing,
+                modifier =
+                  Modifier.weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("cloud_sync_now_btn"),
+                shape = RoundedCornerShape(12.dp),
+              ) {
+                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Sync Now", style = MaterialTheme.typography.labelMedium)
+              }
+
+              OutlinedButton(
+                onClick = onGoogleSignOut,
+                enabled = !cloudAccountState.isAuthBusy,
+                colors =
+                  ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                  ),
+                modifier =
+                  Modifier.weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("google_sign_out_btn"),
+                shape = RoundedCornerShape(12.dp),
+              ) {
+                Icon(
+                  Icons.AutoMirrored.Filled.Logout,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Logout", style = MaterialTheme.typography.labelMedium)
+              }
+            }
+          }
+        }
+      }
+    }
+
     // 1-Click JSON Backup & Restore + CSV Export
     item {
       Card(
