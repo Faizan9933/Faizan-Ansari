@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/pharmacy_app_icon_1796297214268"
+        android:drawable="@drawable/faizan_pharmacy_logo"
         android:gravity="center" />
 </layer-list>

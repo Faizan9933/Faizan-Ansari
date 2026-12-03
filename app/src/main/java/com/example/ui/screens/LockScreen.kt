@@ -194,18 +194,17 @@ private fun StoreIdentityCard(
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           Surface(
-            modifier = Modifier.size(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(54.dp),
+            shape = CircleShape,
+            shadowElevation = 4.dp,
+            color = MaterialTheme.colorScheme.surface,
           ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Filled.MedicalServices,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(26.dp),
-              )
-            }
+            Image(
+              painter = painterResource(id = R.drawable.faizan_pharmacy_logo),
+              contentDescription = "Faizan Pharmacy logo",
+              modifier = Modifier.fillMaxSize().clip(CircleShape),
+              contentScale = ContentScale.Crop,
+            )
           }
           Column {
             Text(

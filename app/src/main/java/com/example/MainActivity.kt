@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -56,13 +58,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,6 +90,7 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.LockScreen
 import com.example.ui.screens.PosBillingScreen
+import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.FaizanPharmacyTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.InvoiceShareAndPrint
@@ -127,6 +134,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
   val posState by viewModel.posState.collectAsStateWithLifecycle()
   val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
 
+  var showSplash by rememberSaveable { mutableStateOf(true) }
   var showAddEditor by remember { mutableStateOf(false) }
   var editingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
   var restockingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
@@ -154,6 +162,22 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
             }
             .onSuccess { viewModel.notifyMessage("Inventory exported to CSV") }
             .onFailure { viewModel.notifyMessage("CSV export failed: ${it.message}") }
+        }
+      }
+    }
+
+  val csvImportLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+      if (uri != null) {
+        scope.launch {
+          runCatching {
+              withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                  ?: throw IllegalStateException("Could not read CSV file")
+              }
+            }
+            .onSuccess { csvText -> viewModel.importCsvMedicines(csvText) }
+            .onFailure { viewModel.notifyMessage("CSV import failed: ${it.message}") }
         }
       }
     }
@@ -206,7 +230,9 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
         }
       }
   ) {
-    if (securityState.isLocked || securityState.activeRole == null) {
+    if (showSplash) {
+      SplashScreen(onFinished = { showSplash = false })
+    } else if (securityState.isLocked || securityState.activeRole == null) {
       LockScreen(
         securityState = securityState,
         onDigitPress = viewModel::onPinDigitPressed,
@@ -252,12 +278,29 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                 }
               },
               title = {
-                Column {
-                  Text(
-                    text = "Faizan Medical Store",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                  )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Surface(
+                    modifier = Modifier.size(36.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                  ) {
+                    Image(
+                      painter = painterResource(id = R.drawable.faizan_pharmacy_logo),
+                      contentDescription = "Faizan Pharmacy logo",
+                      modifier = Modifier.fillMaxSize().clip(CircleShape),
+                      contentScale = ContentScale.Crop,
+                    )
+                  }
+                  Column {
+                    Text(
+                      text = "Faizan Medical Store",
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                    )
                   Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -288,6 +331,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                     )
                   }
                 }
+              }
               },
               actions = {
                 FilledTonalButton(
@@ -379,6 +423,17 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                     onAddToBillClick = { med ->
                       viewModel.addToCart(med)
                       viewModel.selectTab(AppTab.POS)
+                    },
+                    onImportCsvClick = {
+                      csvImportLauncher.launch(
+                        arrayOf(
+                          "text/csv",
+                          "text/comma-separated-values",
+                          "application/csv",
+                          "text/plain",
+                          "*/*",
+                        )
+                      )
                     },
                     onExportCsvClick = {
                       val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())

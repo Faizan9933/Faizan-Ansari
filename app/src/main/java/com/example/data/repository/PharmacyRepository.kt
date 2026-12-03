@@ -253,7 +253,7 @@ class PharmacyRepository(
   suspend fun exportCsvContent(role: UserRole): String {
     val list = dao.getAllMedicinesOnce()
     val sb = StringBuilder()
-    sb.appendLine("Brand Name,Salt / Composition,Dosage Form,Storage Rack,Batch No,Pack Qty,Expiry (MM/YY),MRP (INR)")
+    sb.appendLine("Brand Name,Salt,Dosage Form,Storage Rack,Batch No,Expiry,Pack Qty,MRP")
     for (med in list) {
       sb.appendLine(
         listOf(
@@ -262,8 +262,8 @@ class PharmacyRepository(
           csvEscape(med.dosageForm),
           csvEscape(med.rackLocation),
           csvEscape(med.batchNo),
-          med.packQuantity.toString(),
           csvEscape(med.expiryMonthYear),
+          med.packQuantity.toString(),
           String.format(Locale.US, "%.2f", med.mrp),
         ).joinToString(",")
       )
@@ -271,12 +271,54 @@ class PharmacyRepository(
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "CSV_EXPORTED",
-        description = "Exported ${list.size} medicines to CSV spreadsheet",
+        description = "Exported ${list.size} medicines to CSV backup",
         role = role.badgeLabel,
         timestamp = System.currentTimeMillis(),
       )
     )
     return sb.toString()
+  }
+
+  suspend fun importCsvMedicines(csvText: String, role: UserRole): Result<String> = runCatching {
+    val now = System.currentTimeMillis()
+    val imported = com.example.data.model.parseMedicinesFromCsv(csvText, now)
+    if (imported.isEmpty()) {
+      throw IllegalArgumentException("No valid medicine rows found in CSV file")
+    }
+    val existingByBrand =
+      dao.getAllMedicinesOnce().associateBy { it.brandName.trim().lowercase(Locale.ROOT) }
+    var addedCount = 0
+    var updatedCount = 0
+    val toInsert = mutableListOf<MedicineEntity>()
+    val toUpdate = mutableListOf<MedicineEntity>()
+
+    for (med in imported) {
+      val existing = existingByBrand[med.brandName.trim().lowercase(Locale.ROOT)]
+      if (existing != null) {
+        toUpdate.add(med.copy(id = existing.id, updatedAt = now))
+        updatedCount++
+      } else {
+        toInsert.add(med)
+        addedCount++
+      }
+    }
+
+    if (toInsert.isNotEmpty()) {
+      dao.insertMedicines(toInsert)
+    }
+    for (med in toUpdate) {
+      dao.updateMedicine(med)
+    }
+
+    dao.insertAuditLog(
+      AuditLogEntity(
+        actionType = "CSV_IMPORTED",
+        description = "Imported ${imported.size} medicines from CSV ($addedCount added, $updatedCount updated)",
+        role = role.badgeLabel,
+        timestamp = now,
+      )
+    )
+    "Imported ${imported.size} medicines ($addedCount new, $updatedCount updated)"
   }
 
   suspend fun exportJsonBackup(role: UserRole): String {

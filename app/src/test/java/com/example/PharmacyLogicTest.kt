@@ -5,8 +5,10 @@ import com.example.data.local.SeedData
 import com.example.data.model.ExpiryStatus
 import com.example.data.model.InvoiceItem
 import com.example.data.model.evaluateExpiryStatus
+import com.example.data.model.formatExpiryMmYyInput
 import com.example.data.model.formatInr
 import com.example.data.model.matchesQuery
+import com.example.data.model.parseMedicinesFromCsv
 import com.example.util.InvoiceShareAndPrint
 import java.util.Calendar
 import org.junit.Assert.assertEquals
@@ -14,6 +16,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PharmacyLogicTest {
+
+  @Test
+  fun csvImportParsesAttachedFormatAndPackSizes() {
+    val sampleCsv = """
+      Brand Name,Salt,Dosage Form,Storage Rack,Batch No,Expiry,Pack Qty,MRP
+      Augmentin 625 Duo,Amoxicillin 500mg + Clavulanic Acid 125mg,Tablet,Rack A1,BATCH001,12/27,10,223.00
+      Augmentin DDS Syrup,Amoxicillin + Clavulanic Acid,Syrup,Rack A1,BATCH002,11/27,30ml,168.00
+      Asthalin Inhaler,Salbutamol 100mcg,Inhaler,Rack A2,BATCH008,06/28,1,175.00
+      Budecort 0.5 Respules,Budesonide 0.5mg,Liquid,Rack B2,BATCH024,06/27,5x2ml,140.00
+      Electral Powder,ORS (Oral Rehydration Salts),Powder,Rack E2,BATCH055,12/28,21.8g,22.50
+      Xone 1g Injection,Ceftriaxone 1g,Injection,Rack X1,BATCH148,09/27,1 Vial,68.00
+    """.trimIndent()
+
+    val parsed = parseMedicinesFromCsv(sampleCsv)
+    assertEquals(6, parsed.size)
+    assertEquals(10, parsed[0].packQuantity)
+    assertEquals(30, parsed[1].packQuantity)
+    assertEquals("Inhaler", parsed[2].dosageForm)
+    assertEquals(5, parsed[3].packQuantity)
+    assertEquals("Liquid", parsed[3].dosageForm)
+    assertEquals("Powder", parsed[4].dosageForm)
+    assertEquals(21, parsed[4].packQuantity)
+    assertEquals(1, parsed[5].packQuantity)
+    assertEquals(68.0, parsed[5].mrp, 0.001)
+  }
+
+  @Test
+  fun expiryInputAutoInsertsSlashAndAllowsBackspace() {
+    assertEquals("0", formatExpiryMmYyInput("", "0"))
+    assertEquals("09/", formatExpiryMmYyInput("0", "09"))
+    assertEquals("09/2", formatExpiryMmYyInput("09/", "09/2"))
+    assertEquals("09/27", formatExpiryMmYyInput("09/2", "09/27"))
+    assertEquals("09/27", formatExpiryMmYyInput("", "0927"))
+    assertEquals("09", formatExpiryMmYyInput("09/", "09"))
+    assertEquals("0", formatExpiryMmYyInput("09", "0"))
+  }
 
   @Test
   fun seedDataHas20AlphabeticalMedicinesAndDosageSearchWorks() {

@@ -616,6 +616,21 @@ class PharmacyViewModel(
     return repository.exportCsvContent(role)
   }
 
+  fun importCsvMedicines(csvText: String) {
+    recordUserActivity()
+    val role = _securityState.value.activeRole
+    if (role != UserRole.OWNER) {
+      emitMessage("Only Owner Mode can import CSV medicines")
+      return
+    }
+    viewModelScope.launch {
+      repository
+        .importCsvMedicines(csvText, role)
+        .onSuccess { summary -> emitMessage(summary) }
+        .onFailure { err -> emitMessage("CSV import failed: ${err.message ?: "Invalid CSV"}") }
+    }
+  }
+
   suspend fun buildJsonBackup(): String? {
     recordUserActivity()
     val role = _securityState.value.activeRole

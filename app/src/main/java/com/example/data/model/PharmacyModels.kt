@@ -18,11 +18,14 @@ enum class UserRole(val displayName: String, val badgeLabel: String) {
 enum class DosageForm(val label: String, val shortCode: String, val searchAliases: List<String>) {
   TABLET("Tablet", "Tab", listOf("tab", "tabs", "tablet", "tablets")),
   CAPSULE("Capsule", "Cap", listOf("cap", "caps", "capsule", "capsules")),
-  SYRUP("Syrup", "Syp", listOf("syp", "syrup", "syrups", "liquid", "suspension", "gel")),
+  SYRUP("Syrup", "Syp", listOf("syp", "syrup", "syrups", "suspension", "gel")),
   INJECTION("Injection", "Inj", listOf("inj", "injection", "injections", "iv", "im", "vial")),
-  SACHET("Sachet", "Sach", listOf("sach", "sachet", "sachets", "ors", "powder")),
+  SACHET("Sachet", "Sach", listOf("sach", "sachet", "sachets", "ors")),
   OINTMENT("Ointment", "Oint", listOf("oint", "ointment", "cream", "gel")),
-  DROPS("Drops", "Drop", listOf("drop", "drops", "eye", "ear"));
+  DROPS("Drops", "Drop", listOf("drop", "drops", "eye", "ear")),
+  INHALER("Inhaler", "Inh", listOf("inh", "inhaler", "inhalers", "puff")),
+  LIQUID("Liquid", "Liq", listOf("liq", "liquid", "liquids", "gargle", "respules", "solution", "shampoo")),
+  POWDER("Powder", "Pwd", listOf("pwd", "powder", "powders", "churna", "ors"));
 
   companion object {
     fun fromLabel(label: String): DosageForm =
@@ -122,6 +125,16 @@ fun isValidExpiryMmYy(input: String): Boolean {
   return regex.matches(input.trim())
 }
 
+fun formatExpiryMmYyInput(previous: String, incoming: String): String {
+  val isDeleting = incoming.length < previous.length
+  val digits = incoming.filter(Char::isDigit).take(4)
+  return when {
+    digits.length > 2 -> "${digits.take(2)}/${digits.drop(2)}"
+    digits.length == 2 -> if (isDeleting) digits else "$digits/"
+    else -> digits
+  }
+}
+
 fun MedicineEntity.matchesQuery(rawQuery: String): Boolean {
   val q = rawQuery.trim().lowercase(Locale.ROOT)
   if (q.isEmpty()) return true
@@ -157,4 +170,100 @@ fun isSameDay(millisA: Long, millisB: Long = System.currentTimeMillis()): Boolea
   val calB = Calendar.getInstance().apply { timeInMillis = millisB }
   return calA.get(Calendar.YEAR) == calB.get(Calendar.YEAR) &&
     calA.get(Calendar.DAY_OF_YEAR) == calB.get(Calendar.DAY_OF_YEAR)
+}
+
+fun parseCsvRow(line: String): List<String> {
+  val result = mutableListOf<String>()
+  val current = StringBuilder()
+  var inQuotes = false
+  var i = 0
+  while (i < line.length) {
+    val ch = line[i]
+    when {
+      ch == '"' -> {
+        if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+          current.append('"')
+          i++
+        } else {
+          inQuotes = !inQuotes
+        }
+      }
+      ch == ',' && !inQuotes -> {
+        result.add(current.toString().trim())
+        current.clear()
+      }
+      else -> current.append(ch)
+    }
+    i++
+  }
+  result.add(current.toString().trim())
+  return result
+}
+
+fun parsePackQuantityInt(rawQty: String): Int {
+  val trimmed = rawQty.trim()
+  if (trimmed.isEmpty()) return 1
+  trimmed.toIntOrNull()?.let { return it.coerceAtLeast(0) }
+  val leadingDigits = Regex("^(\\d+)").find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+  return leadingDigits?.coerceAtLeast(0) ?: 1
+}
+
+fun parseMedicinesFromCsv(csvText: String, now: Long = System.currentTimeMillis()): List<MedicineEntity> {
+  val cleaned = csvText.removePrefix("\uFEFF")
+  val lines = cleaned.lineSequence().map { it.trimEnd('\r') }.filter { it.isNotBlank() }.toList()
+  if (lines.isEmpty()) return emptyList()
+
+  val firstCols = parseCsvRow(lines.first())
+  val lowerCols = firstCols.map { it.lowercase(Locale.ROOT) }
+  val hasHeader = lowerCols.any { it.contains("brand") || it.contains("salt") || it.contains("mrp") }
+
+  val brandIdx = lowerCols.indexOfFirst { it.contains("brand") || it.contains("name") }.takeIf { it >= 0 } ?: 0
+  val saltIdx = lowerCols.indexOfFirst { it.contains("salt") || it.contains("composition") }.takeIf { it >= 0 } ?: 1
+  val formIdx = lowerCols.indexOfFirst { it.contains("dosage") || it.contains("form") }.takeIf { it >= 0 } ?: 2
+  val rackIdx = lowerCols.indexOfFirst { it.contains("rack") || it.contains("shelf") }.takeIf { it >= 0 } ?: 3
+  val batchIdx = lowerCols.indexOfFirst { it.contains("batch") }.takeIf { it >= 0 } ?: 4
+  val expiryIdx = lowerCols.indexOfFirst { it.contains("expiry") || it.contains("exp") }.takeIf { it >= 0 } ?: 5
+  val qtyIdx = lowerCols.indexOfFirst { it.contains("qty") || it.contains("pack") || it.contains("quantity") }.takeIf { it >= 0 } ?: 6
+  val mrpIdx = lowerCols.indexOfFirst { it.contains("mrp") || it.contains("price") }.takeIf { it >= 0 } ?: 7
+
+  val dataLines = if (hasHeader) lines.drop(1) else lines
+  val parsed = mutableListOf<MedicineEntity>()
+
+  for (line in dataLines) {
+    val cols = parseCsvRow(line)
+    val brand = cols.getOrNull(brandIdx)?.trim().orEmpty()
+    if (brand.isEmpty()) continue
+
+    val salt = cols.getOrNull(saltIdx)?.trim().orEmpty().ifEmpty { "Standard Composition" }
+    val rawForm = cols.getOrNull(formIdx)?.trim().orEmpty()
+    val dosageForm = if (rawForm.isNotEmpty()) DosageForm.fromLabel(rawForm).let {
+      if (it == DosageForm.TABLET && !rawForm.equals("Tablet", ignoreCase = true) && !rawForm.equals("Tab", ignoreCase = true)) {
+        rawForm.replaceFirstChar { ch -> ch.uppercaseChar() }
+      } else {
+        it.label
+      }
+    } else DosageForm.TABLET.label
+
+    val rack = cols.getOrNull(rackIdx)?.trim().orEmpty().ifEmpty { "Rack A-1" }
+    val batch = cols.getOrNull(batchIdx)?.trim().orEmpty().ifEmpty { "BATCH01" }
+    val expiry = cols.getOrNull(expiryIdx)?.trim().orEmpty().ifEmpty { "12/27" }
+    val qty = parsePackQuantityInt(cols.getOrNull(qtyIdx).orEmpty())
+    val mrpRaw = cols.getOrNull(mrpIdx).orEmpty().replace("₹", "").replace(",", "").trim()
+    val mrp = mrpRaw.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+
+    parsed.add(
+      MedicineEntity(
+        brandName = brand,
+        saltComposition = salt,
+        dosageForm = dosageForm,
+        rackLocation = rack,
+        batchNo = batch,
+        packQuantity = qty,
+        expiryMonthYear = expiry,
+        mrp = mrp,
+        updatedAt = now,
+      )
+    )
+  }
+  return parsed
 }

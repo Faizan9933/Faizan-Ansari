@@ -45,14 +45,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.example.data.local.MedicineEntity
 import com.example.data.local.SaleInvoiceEntity
 import com.example.data.model.DosageForm
 import com.example.data.model.InvoiceItem
 import com.example.data.model.formatDateTime
+import com.example.data.model.formatExpiryMmYyInput
 import com.example.data.model.formatInr
 import com.example.data.model.isValidExpiryMmYy
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -75,8 +78,9 @@ fun MedicineEditorDialog(
   var qtyText by remember(initialMedicine) {
     mutableStateOf(initialMedicine?.packQuantity?.toString() ?: "")
   }
-  var expiry by remember(initialMedicine) {
-    mutableStateOf(initialMedicine?.expiryMonthYear.orEmpty())
+  var expiryField by remember(initialMedicine) {
+    val init = initialMedicine?.expiryMonthYear.orEmpty()
+    mutableStateOf(TextFieldValue(text = init, selection = TextRange(init.length)))
   }
   var mrpText by remember(initialMedicine) {
     mutableStateOf(
@@ -223,15 +227,15 @@ fun MedicineEditorDialog(
             modifier = Modifier.weight(1f).testTag("med_qty_input"),
           )
           OutlinedTextField(
-            value = expiry,
-            onValueChange = { input ->
-              val cleaned = input.filter { it.isDigit() || it == '/' }.take(5)
-              expiry = cleaned
+            value = expiryField,
+            onValueChange = { incoming ->
+              val formatted = formatExpiryMmYyInput(expiryField.text, incoming.text)
+              expiryField = TextFieldValue(text = formatted, selection = TextRange(formatted.length))
               formError = null
             },
             label = { Text("Expiry (MM/YY) *") },
             placeholder = { Text("09/27") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("med_expiry_input"),
           )
@@ -275,7 +279,7 @@ fun MedicineEditorDialog(
             rack.isBlank() -> formError = "Enter storage rack (e.g., Rack A-1)"
             batchNo.isBlank() -> formError = "Enter batch number"
             qty == null || qty < 0 -> formError = "Enter valid pack quantity (0 or more)"
-            !isValidExpiryMmYy(expiry) -> formError = "Expiry must be in MM/YY format (e.g., 08/27)"
+            !isValidExpiryMmYy(expiryField.text) -> formError = "Expiry must be in MM/YY format (e.g., 08/27)"
             mrp == null || mrp <= 0.0 -> formError = "Enter valid MRP greater than 0"
             else -> {
               onSave(
@@ -287,7 +291,7 @@ fun MedicineEditorDialog(
                   rackLocation = rack.trim(),
                   batchNo = batchNo.trim(),
                   packQuantity = qty,
-                  expiryMonthYear = expiry.trim(),
+                  expiryMonthYear = expiryField.text.trim(),
                   mrp = mrp,
                 )
               )
@@ -390,7 +394,10 @@ fun MrpExpiryBackDialog(
       if (medicine.mrp % 1.0 == 0.0) medicine.mrp.toInt().toString() else medicine.mrp.toString()
     )
   }
-  var expiryText by remember(medicine) { mutableStateOf(medicine.expiryMonthYear) }
+  var expiryField by remember(medicine) {
+    val init = medicine.expiryMonthYear
+    mutableStateOf(TextFieldValue(text = init, selection = TextRange(init.length)))
+  }
   var batchText by remember(medicine) { mutableStateOf(medicine.batchNo) }
   var returnQtyText by remember(medicine) {
     mutableStateOf(medicine.packQuantity.coerceAtLeast(0).toString())
@@ -454,13 +461,15 @@ fun MrpExpiryBackDialog(
                 modifier = Modifier.weight(1f).testTag("quick_mrp_input"),
               )
               OutlinedTextField(
-                value = expiryText,
-                onValueChange = { input ->
-                  expiryText = input.filter { it.isDigit() || it == '/' }.take(5)
+                value = expiryField,
+                onValueChange = { incoming ->
+                  val formatted = formatExpiryMmYyInput(expiryField.text, incoming.text)
+                  expiryField = TextFieldValue(text = formatted, selection = TextRange(formatted.length))
                   errorMsg = null
                 },
                 label = { Text("Expiry (MM/YY)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                placeholder = { Text("09/27") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 singleLine = true,
                 modifier = Modifier.weight(1f).testTag("quick_expiry_input"),
               )
@@ -482,10 +491,10 @@ fun MrpExpiryBackDialog(
                 val parsedMrp = mrpText.toDoubleOrNull()
                 when {
                   parsedMrp == null || parsedMrp <= 0.0 -> errorMsg = "Enter a valid MRP greater than 0"
-                  !isValidExpiryMmYy(expiryText) -> errorMsg = "Expiry must be in MM/YY format (e.g., 09/27)"
+                  !isValidExpiryMmYy(expiryField.text) -> errorMsg = "Expiry must be in MM/YY format (e.g., 09/27)"
                   batchText.isBlank() -> errorMsg = "Enter batch number"
                   else -> {
-                    onUpdateMrpAndExpiry(parsedMrp, expiryText.trim(), batchText.trim())
+                    onUpdateMrpAndExpiry(parsedMrp, expiryField.text.trim(), batchText.trim())
                     onDismiss()
                   }
                 }

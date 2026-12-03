@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -73,6 +74,7 @@ fun InventoryScreen(
   onMrpExpiryClick: (MedicineEntity) -> Unit,
   onDeleteClick: (MedicineEntity) -> Unit,
   onAddToBillClick: (MedicineEntity) -> Unit,
+  onImportCsvClick: () -> Unit,
   onExportCsvClick: () -> Unit,
 ) {
   val isOwner = activeRole == UserRole.OWNER
@@ -138,16 +140,35 @@ fun InventoryScreen(
             Text("Add", style = MaterialTheme.typography.labelMedium)
           }
         }
+      }
+
+      // Import CSV & Export Backup (CSV) action row
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (isOwner) {
+          OutlinedButton(
+            onClick = onImportCsvClick,
+            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("import_csv_button"),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+          ) {
+            Icon(Icons.Filled.UploadFile, contentDescription = "Import CSV", modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Import CSV", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+          }
+        }
 
         OutlinedButton(
           onClick = onExportCsvClick,
-          modifier = Modifier.height(54.dp).minimumInteractiveComponentSize().testTag("export_csv_button"),
-          shape = RoundedCornerShape(14.dp),
-          contentPadding = PaddingValues(horizontal = 12.dp),
+          modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("export_csv_button"),
+          shape = RoundedCornerShape(12.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         ) {
-          Icon(Icons.Filled.Download, contentDescription = "Export CSV", modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("CSV", style = MaterialTheme.typography.labelMedium)
+          Icon(Icons.Filled.Download, contentDescription = "Export Backup (CSV)", modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Export Backup (CSV)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
       }
 
@@ -184,6 +205,9 @@ fun InventoryScreen(
           DosageForm.SACHET,
           DosageForm.OINTMENT,
           DosageForm.DROPS,
+          DosageForm.INHALER,
+          DosageForm.LIQUID,
+          DosageForm.POWDER,
         ).forEach { form ->
           FilterChip(
             selected = state.selectedDosageForm == form,
