@@ -1,0 +1,532 @@
+package com.example
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.MedicineEntity
+import com.example.data.local.PharmacyDatabase
+import com.example.data.local.PinPreferences
+import com.example.data.model.UserRole
+import com.example.data.repository.PharmacyRepository
+import com.example.ui.AppTab
+import com.example.ui.PharmacyViewModel
+import com.example.ui.PharmacyViewModelFactory
+import com.example.ui.components.InvoicePreviewDialog
+import com.example.ui.components.MedicineEditorDialog
+import com.example.ui.components.MrpExpiryBackDialog
+import com.example.ui.components.QuickRestockDialog
+import com.example.ui.screens.AdminScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.LockScreen
+import com.example.ui.screens.PosBillingScreen
+import com.example.ui.theme.FaizanPharmacyTheme
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.InvoiceShareAndPrint
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+
+    val database = PharmacyDatabase.getInstance(applicationContext)
+    val pinPrefs = PinPreferences(applicationContext)
+    val repository = PharmacyRepository(database.pharmacyDao(), pinPrefs)
+    val factory = PharmacyViewModelFactory(repository)
+
+    setContent {
+      FaizanPharmacyTheme {
+        val viewModel: PharmacyViewModel = viewModel(factory = factory)
+        FaizanPharmacyApp(viewModel = viewModel)
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val snackbarHostState = remember { SnackbarHostState() }
+
+  val securityState by viewModel.securityState.collectAsStateWithLifecycle()
+  val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+  val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+  val inventoryState by viewModel.inventoryState.collectAsStateWithLifecycle()
+  val posState by viewModel.posState.collectAsStateWithLifecycle()
+  val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+
+  var showAddEditor by remember { mutableStateOf(false) }
+  var editingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
+  var restockingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
+  var mrpExpiryMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
+  var deletingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
+
+  LaunchedEffect(Unit) {
+    viewModel.messages.collect { msg ->
+      snackbarHostState.showSnackbar(msg)
+    }
+  }
+
+  // Storage Access Framework launchers (Zero storage permissions required)
+  val csvExportLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
+      if (uri != null) {
+        scope.launch {
+          val csv = viewModel.buildCsvExport() ?: return@launch
+          runCatching {
+              withContext(Dispatchers.IO) {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                  out.write(csv.toByteArray(Charsets.UTF_8))
+                }
+              }
+            }
+            .onSuccess { viewModel.notifyMessage("Inventory exported to CSV") }
+            .onFailure { viewModel.notifyMessage("CSV export failed: ${it.message}") }
+        }
+      }
+    }
+
+  val jsonBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+      if (uri != null) {
+        scope.launch {
+          val json = viewModel.buildJsonBackup() ?: return@launch
+          runCatching {
+              withContext(Dispatchers.IO) {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                  out.write(json.toByteArray(Charsets.UTF_8))
+                }
+              }
+            }
+            .onSuccess { viewModel.notifyMessage("Full JSON backup saved") }
+            .onFailure { viewModel.notifyMessage("Backup failed: ${it.message}") }
+        }
+      }
+    }
+
+  val jsonRestoreLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+      if (uri != null) {
+        scope.launch {
+          runCatching {
+              withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                  ?: throw IllegalStateException("Could not read file")
+              }
+            }
+            .onSuccess { json -> viewModel.restoreJsonBackup(json) }
+            .onFailure { viewModel.notifyMessage("Restore failed: ${it.message}") }
+        }
+      }
+    }
+
+  // Root interaction tracker resets 5-minute auto-lock timer on any touch
+  Box(
+    modifier =
+      Modifier.fillMaxSize().pointerInput(securityState.isLocked) {
+        if (!securityState.isLocked) {
+          awaitPointerEventScope {
+            while (true) {
+              awaitPointerEvent(pass = PointerEventPass.Initial)
+              viewModel.recordUserActivity()
+            }
+          }
+        }
+      }
+  ) {
+    if (securityState.isLocked || securityState.activeRole == null) {
+      LockScreen(
+        securityState = securityState,
+        onDigitPress = viewModel::onPinDigitPressed,
+        onBackspace = viewModel::onPinBackspace,
+        onClear = viewModel::onPinClear,
+        onQuickDemoUnlock = viewModel::quickDemoUnlock,
+      )
+    } else {
+      val role = securityState.activeRole ?: UserRole.STAFF
+      val visibleTabs =
+        if (role == UserRole.OWNER) AppTab.entries
+        else listOf(AppTab.DASHBOARD, AppTab.INVENTORY, AppTab.POS)
+
+      // BackHandler returns to Dashboard from secondary tabs
+      BackHandler(enabled = activeTab != AppTab.DASHBOARD) {
+        viewModel.selectTab(AppTab.DASHBOARD)
+      }
+
+      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 720.dp
+
+        Scaffold(
+          contentWindowInsets = WindowInsets.safeDrawing,
+          snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+          topBar = {
+            TopAppBar(
+              colors =
+                TopAppBarDefaults.topAppBarColors(
+                  containerColor = MaterialTheme.colorScheme.surface,
+                  titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+              navigationIcon = {
+                if (activeTab != AppTab.DASHBOARD) {
+                  IconButton(
+                    onClick = { viewModel.selectTab(AppTab.DASHBOARD) },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("top_back_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                      contentDescription = "Back to Dashboard",
+                    )
+                  }
+                }
+              },
+              title = {
+                Column {
+                  Text(
+                    text = "Faizan Medical Store",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Surface(
+                      color =
+                        if (role == UserRole.OWNER) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.secondaryContainer,
+                      shape = RoundedCornerShape(6.dp),
+                    ) {
+                      Text(
+                        text = role.displayName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color =
+                          if (role == UserRole.OWNER) MaterialTheme.colorScheme.onPrimaryContainer
+                          else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                      )
+                    }
+                    val mins = securityState.remainingSeconds / 60
+                    val secs = securityState.remainingSeconds % 60
+                    Text(
+                      text = String.format(Locale.US, "Auto-lock %d:%02d", mins, secs),
+                      fontFamily = JetBrainsMonoFamily,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              },
+              actions = {
+                FilledTonalButton(
+                  onClick = { viewModel.lockApp() },
+                  modifier =
+                    Modifier.padding(end = 10.dp)
+                      .minimumInteractiveComponentSize()
+                      .testTag("lock_app_button"),
+                  shape = RoundedCornerShape(10.dp),
+                ) {
+                  Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = "Lock App",
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Lock", style = MaterialTheme.typography.labelMedium)
+                }
+              },
+            )
+          },
+          bottomBar = {
+            if (!useRail) {
+              NavigationBar {
+                visibleTabs.forEach { tab ->
+                  val selected = activeTab == tab
+                  NavigationBarItem(
+                    selected = selected,
+                    onClick = { viewModel.selectTab(tab) },
+                    icon = {
+                      Icon(
+                        imageVector = tabIcon(tab, selected),
+                        contentDescription = tab.label,
+                      )
+                    },
+                    label = { Text(tab.label, maxLines = 1) },
+                    modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
+                  )
+                }
+              }
+            }
+          },
+        ) { innerPadding ->
+          Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (useRail) {
+              NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                visibleTabs.forEach { tab ->
+                  val selected = activeTab == tab
+                  NavigationRailItem(
+                    selected = selected,
+                    onClick = { viewModel.selectTab(tab) },
+                    icon = {
+                      Icon(
+                        imageVector = tabIcon(tab, selected),
+                        contentDescription = tab.label,
+                      )
+                    },
+                    label = { Text(tab.label) },
+                    modifier = Modifier.testTag("rail_${tab.name.lowercase()}"),
+                  )
+                }
+              }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+              when (activeTab) {
+                AppTab.DASHBOARD -> {
+                  DashboardScreen(
+                    dashboard = dashboardState,
+                    activeRole = role,
+                    onQuickRestockClick = { restockingMedicine = it },
+                    onMrpExpiryBackClick = { mrpExpiryMedicine = it },
+                    onOpenPos = { viewModel.selectTab(AppTab.POS) },
+                    onOpenInventory = { filter -> viewModel.openInventoryWithFilter(filter) },
+                  )
+                }
+                AppTab.INVENTORY -> {
+                  InventoryScreen(
+                    state = inventoryState,
+                    activeRole = role,
+                    onSearchChange = viewModel::setInventoryQuery,
+                    onFilterChange = viewModel::setInventoryFilter,
+                    onDosageFormSelect = viewModel::setInventoryDosageForm,
+                    onAddNewClick = { showAddEditor = true },
+                    onEditClick = { editingMedicine = it },
+                    onRestockClick = { restockingMedicine = it },
+                    onMrpExpiryClick = { mrpExpiryMedicine = it },
+                    onDeleteClick = { deletingMedicine = it },
+                    onAddToBillClick = { med ->
+                      viewModel.addToCart(med)
+                      viewModel.selectTab(AppTab.POS)
+                    },
+                    onExportCsvClick = {
+                      val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                      csvExportLauncher.launch("faizan_pharmacy_stock_$stamp.csv")
+                    },
+                  )
+                }
+                AppTab.POS -> {
+                  PosBillingScreen(
+                    state = posState,
+                    onSearchChange = viewModel::setPosQuery,
+                    onDosageFormSelect = viewModel::setPosDosageForm,
+                    onCustomerNameChange = viewModel::setCustomerName,
+                    onCustomerMobileChange = viewModel::setCustomerMobile,
+                    onDiscountChange = viewModel::setDiscountPercent,
+                    onAddToCart = viewModel::addToCart,
+                    onUpdateCartQuantity = viewModel::updateCartQuantity,
+                    onClearCart = viewModel::clearCart,
+                    onGenerateBill = viewModel::generateBill,
+                    onOpenInvoice = viewModel::openInvoicePreview,
+                    onPrintInvoice = { invoice ->
+                      val items = viewModel.parseInvoiceItems(invoice)
+                      InvoiceShareAndPrint.printInvoice(context, invoice, items)
+                    },
+                    onCopyWhatsApp = { invoice ->
+                      val items = viewModel.parseInvoiceItems(invoice)
+                      val text = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items)
+                      InvoiceShareAndPrint.copyToClipboard(context, "WhatsApp Bill", text)
+                      viewModel.notifyMessage("Bill copied for WhatsApp")
+                    },
+                  )
+                }
+                AppTab.ADMIN -> {
+                  AdminScreen(
+                    pinConfig = securityState.pinConfig,
+                    auditLogs = auditLogs,
+                    onUpdatePins = viewModel::updatePins,
+                    onBackupJson = {
+                      val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                      jsonBackupLauncher.launch("faizan_pharmacy_backup_$stamp.json")
+                    },
+                    onRestoreJson = {
+                      jsonRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+                    },
+                    onExportCsv = {
+                      val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                      csvExportLauncher.launch("faizan_pharmacy_stock_$stamp.csv")
+                    },
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (showAddEditor) {
+        MedicineEditorDialog(
+          initialMedicine = null,
+          onDismiss = { showAddEditor = false },
+          onSave = { med -> viewModel.saveMedicine(med) },
+        )
+      }
+
+      editingMedicine?.let { med ->
+        MedicineEditorDialog(
+          initialMedicine = med,
+          onDismiss = { editingMedicine = null },
+          onSave = { updated -> viewModel.saveMedicine(updated) },
+          onDelete = { toDelete -> viewModel.deleteMedicine(toDelete) },
+        )
+      }
+
+      restockingMedicine?.let { med ->
+        QuickRestockDialog(
+          medicine = med,
+          onDismiss = { restockingMedicine = null },
+          onConfirmRestock = { qty -> viewModel.restockMedicine(med, qty) },
+        )
+      }
+
+      mrpExpiryMedicine?.let { med ->
+        MrpExpiryBackDialog(
+          medicine = med,
+          onDismiss = { mrpExpiryMedicine = null },
+          onUpdateMrpAndExpiry = { newMrp, newExp, newBatch ->
+            viewModel.updateMrpAndExpiry(med, newMrp, newExp, newBatch)
+          },
+          onReturnExpiryStock = { qty, reason ->
+            viewModel.returnExpiryStock(med, qty, reason)
+          },
+        )
+      }
+
+      deletingMedicine?.let { med ->
+        androidx.compose.material3.AlertDialog(
+          onDismissRequest = { deletingMedicine = null },
+          title = { Text("Delete Medicine?") },
+          text = {
+            Text("Remove ${med.brandName} (${med.batchNo}) from inventory? This will be logged in the Audit Log.")
+          },
+          confirmButton = {
+            androidx.compose.material3.Button(
+              onClick = {
+                viewModel.deleteMedicine(med)
+                deletingMedicine = null
+              },
+              colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error
+              ),
+            ) {
+              Text("Delete")
+            }
+          },
+          dismissButton = {
+            androidx.compose.material3.TextButton(onClick = { deletingMedicine = null }) {
+              Text("Cancel")
+            }
+          },
+        )
+      }
+
+      posState.previewInvoice?.let { invoice ->
+        val items = viewModel.parseInvoiceItems(invoice)
+        InvoicePreviewDialog(
+          invoice = invoice,
+          items = items,
+          onDismiss = viewModel::dismissInvoicePreview,
+          onPrint = { InvoiceShareAndPrint.printInvoice(context, invoice, items) },
+          onCopyWhatsApp = {
+            val text = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items)
+            InvoiceShareAndPrint.copyToClipboard(context, "WhatsApp Bill", text)
+            viewModel.notifyMessage("Bill copied for WhatsApp")
+          },
+          onShare = {
+            val text = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items)
+            InvoiceShareAndPrint.shareReceiptText(context, text)
+          },
+        )
+      }
+    }
+  }
+}
+
+private fun tabIcon(tab: AppTab, selected: Boolean) =
+  when (tab) {
+    AppTab.DASHBOARD -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
+    AppTab.INVENTORY -> if (selected) Icons.Filled.Inventory2 else Icons.Outlined.Inventory2
+    AppTab.POS -> if (selected) Icons.Filled.PointOfSale else Icons.Outlined.PointOfSale
+    AppTab.ADMIN -> if (selected) Icons.Filled.AdminPanelSettings else Icons.Outlined.AdminPanelSettings
+  }

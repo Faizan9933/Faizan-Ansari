@@ -1,0 +1,6 @@
+{
+  "name": "Faizan Pharmacy",
+  "description": "Offline Pharmacy Inventory, POS Billing, RBAC Security & Audit Log System for Faizan Medical Store",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
