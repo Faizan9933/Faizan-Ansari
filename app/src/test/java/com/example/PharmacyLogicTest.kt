@@ -143,4 +143,13 @@ class PharmacyLogicTest {
     assertTrue(!updateMap.containsKey("userId"))
     assertTrue(!updateMap.containsKey("createdAt"))
   }
+
+  @Test
+  fun sixDigitPinValidationRejectsFourDigits() {
+    assertEquals(6, com.example.data.local.PinConfig.PIN_LENGTH)
+    assertTrue(!com.example.data.local.PinConfig.isValidPin("1234"))
+    assertTrue(!com.example.data.local.PinConfig.isValidPin("0000"))
+    assertTrue(!com.example.data.local.PinConfig.isValidPin("12345a"))
+    assertTrue(com.example.data.local.PinConfig.isValidPin("654321"))
+  }
 }

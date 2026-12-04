@@ -25,6 +25,7 @@ abstract class PharmacyDatabase : RoomDatabase() {
                 PharmacyDatabase::class.java,
                 "faizan_pharmacy.db",
               )
+              .fallbackToDestructiveMigration()
               .build()
               .also { instance = it }
         }

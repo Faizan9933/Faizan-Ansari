@@ -20,9 +20,11 @@ import com.example.data.model.matchesQuery
 import com.example.data.model.stockStatus
 import com.example.data.remote.CloudAuthUser
 import com.example.data.remote.CloudSyncState
+import com.example.data.remote.FirebaseSafeInitializer
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.remote.GoogleAuthManager
 import com.example.data.repository.PharmacyRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -124,7 +127,14 @@ class PharmacyViewModel(
   val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
 
   private val _isAuthBusy = MutableStateFlow(false)
-  private val _authUser = MutableStateFlow<CloudAuthUser?>(googleAuthManager?.currentUser())
+  private val _authUser = MutableStateFlow<CloudAuthUser?>(runCatching { googleAuthManager?.currentUser() }.getOrNull())
+  private val _localStartupError = MutableStateFlow<String?>(null)
+
+  val startupError: StateFlow<String?> =
+    combine(_localStartupError, FirebaseSafeInitializer.startupNotice) { localErr, firebaseNotice ->
+        localErr ?: firebaseNotice
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
   val cloudAccountState: StateFlow<CloudAccountUiState> =
     combine(
@@ -155,10 +165,27 @@ class PharmacyViewModel(
   private var inactivityJob: Job? = null
   private val seedJob: Job
 
-  private val medicinesFlow = repository.medicines
-  private val invoicesFlow = repository.invoices
+  private val medicinesFlow =
+    repository.medicines.catch { err ->
+      if (err is CancellationException) throw err
+      _localStartupError.value =
+        "Local database read error: ${err.localizedMessage ?: "Please restart or restore backup"}"
+      emit(emptyList())
+    }
+  private val invoicesFlow =
+    repository.invoices.catch { err ->
+      if (err is CancellationException) throw err
+      _localStartupError.value =
+        "Billing history error: ${err.localizedMessage ?: "Local DB error"}"
+      emit(emptyList())
+    }
   val auditLogs: StateFlow<List<AuditLogEntity>> =
-    repository.auditLogs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    repository.auditLogs
+      .catch { err ->
+        if (err is CancellationException) throw err
+        emit(emptyList())
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val dashboardState: StateFlow<DashboardState> =
     combine(medicinesFlow, invoicesFlow) { meds, invoices ->
@@ -288,25 +315,57 @@ class PharmacyViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosState())
 
   init {
-    seedJob = viewModelScope.launch { repository.ensureSeeded() }
-    viewModelScope.launch {
-      repository.pinConfig.collect { config ->
-        _securityState.update { it.copy(pinConfig = config) }
+    seedJob =
+      viewModelScope.launch {
+        try {
+          repository.ensureSeeded()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (t: Throwable) {
+          _localStartupError.value =
+            "Inventory initialization issue: ${t.localizedMessage ?: "Local DB error"}"
+        }
       }
+    viewModelScope.launch {
+      repository.pinConfig
+        .catch { err ->
+          if (err is CancellationException) throw err
+          _localStartupError.value =
+            "PIN preferences issue: ${err.localizedMessage ?: "Using default PINs"}"
+          emit(PinConfig())
+        }
+        .collect { config -> _securityState.update { it.copy(pinConfig = config) } }
     }
     googleAuthManager?.let { auth ->
       viewModelScope.launch {
-        auth.authState.collect { user ->
-          _authUser.value = user
-          if (user != null) {
-            seedJob.join()
-            syncManager?.startSync(user.uid)
-          } else {
-            syncManager?.stopSync()
+        auth.authState
+          .catch { err ->
+            if (err is CancellationException) throw err
+            _localStartupError.value =
+              "Cloud Auth unavailable (${err.localizedMessage ?: "offline"}). Running offline."
           }
-        }
+          .collect { user ->
+            _authUser.value = user
+            if (user != null) {
+              runCatching {
+                seedJob.join()
+                syncManager?.startSync(user.uid)
+              }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _localStartupError.value =
+                  "Cloud sync paused (${err.localizedMessage ?: "offline"})."
+              }
+            } else {
+              runCatching { syncManager?.stopSync() }
+            }
+          }
       }
     }
+  }
+
+  fun dismissStartupError() {
+    _localStartupError.value = null
+    FirebaseSafeInitializer.clearNotice()
   }
 
   fun attemptAutoSignIn(activityContext: Context) {
@@ -372,10 +431,10 @@ class PharmacyViewModel(
 
   fun onPinDigitPressed(digit: Char) {
     val current = _securityState.value
-    if (!current.isLocked || current.enteredPin.length >= 4) return
+    if (!current.isLocked || current.enteredPin.length >= PinConfig.PIN_LENGTH) return
     val nextPin = current.enteredPin + digit
     _securityState.update { it.copy(enteredPin = nextPin, pinError = null, lockNotice = null) }
-    if (nextPin.length == 4) {
+    if (nextPin.length == PinConfig.PIN_LENGTH) {
       verifyPin(nextPin)
     }
   }
@@ -398,7 +457,7 @@ class PharmacyViewModel(
       config.staffPin -> unlockAs(UserRole.STAFF)
       else -> {
         _securityState.update {
-          it.copy(enteredPin = "", pinError = "Incorrect 4-digit PIN. Please try again.")
+          it.copy(enteredPin = "", pinError = "Incorrect ${PinConfig.PIN_LENGTH}-digit PIN. Please try again.")
         }
       }
     }
@@ -684,29 +743,30 @@ class PharmacyViewModel(
   fun parseInvoiceItems(invoice: SaleInvoiceEntity): List<InvoiceItem> =
     repository.parseInvoiceItems(invoice.itemsJson)
 
-  fun updatePins(newOwnerPin: String, newStaffPin: String) {
+  fun updatePins(newOwnerPin: String, newStaffPin: String): Boolean {
     recordUserActivity()
     val role = _securityState.value.activeRole
     if (role != UserRole.OWNER) {
       emitMessage("Only Owner Mode can change PINs")
-      return
+      return false
     }
-    if (newOwnerPin.length != 4 || !newOwnerPin.all(Char::isDigit)) {
-      emitMessage("Owner PIN must be exactly 4 digits")
-      return
+    if (!PinConfig.isValidPin(newOwnerPin)) {
+      emitMessage("Owner PIN must be exactly ${PinConfig.PIN_LENGTH} digits")
+      return false
     }
-    if (newStaffPin.length != 4 || !newStaffPin.all(Char::isDigit)) {
-      emitMessage("Staff PIN must be exactly 4 digits")
-      return
+    if (!PinConfig.isValidPin(newStaffPin)) {
+      emitMessage("Staff PIN must be exactly ${PinConfig.PIN_LENGTH} digits")
+      return false
     }
     if (newOwnerPin == newStaffPin) {
       emitMessage("Owner PIN and Staff PIN must be different")
-      return
+      return false
     }
     viewModelScope.launch {
       repository.updatePins(newOwnerPin, newStaffPin, role)
-      emitMessage("Security PINs updated successfully")
+      emitMessage("6-digit security PINs updated")
     }
+    return true
   }
 
   suspend fun buildCsvExport(): String? {

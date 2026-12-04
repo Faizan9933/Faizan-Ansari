@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.local.PinConfig
 import com.example.data.model.UserRole
 import com.example.ui.SecurityState
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -293,24 +294,40 @@ private fun PinPadCard(
           modifier = Modifier.size(20.dp),
         )
         Text(
-          text = "Enter 4-Digit Access PIN",
+          text = "Enter 6-Digit Access PIN",
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurface,
         )
       }
 
-      // 4-dot PIN indicator
+      AnimatedVisibility(visible = securityState.pinConfig.legacyPinsReset) {
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = "Security upgraded to 6-digit PINs. Set new 6-digit PINs in Settings.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+      }
+
+      // 6-dot circular PIN indicator (all digits masked)
       Row(
         modifier = Modifier.offset { IntOffset(shakeX.roundToInt(), 0) }.padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        repeat(4) { index ->
+        repeat(PinConfig.PIN_LENGTH) { index ->
           val filled = index < securityState.enteredPin.length
           val isError = securityState.pinError != null
           Box(
             modifier =
-              Modifier.size(18.dp)
+              Modifier.size(16.dp)
                 .clip(CircleShape)
                 .background(
                   when {
@@ -329,6 +346,7 @@ private fun PinPadCard(
                     },
                   shape = CircleShape,
                 )
+                .testTag("pin_dot_$index")
           )
         }
       }
@@ -430,13 +448,13 @@ private fun PinPadCard(
 
       Spacer(modifier = Modifier.height(2.dp))
 
-      // 1-Click Quick Demo Unlock
+      // Quick Role Access (no PIN digits or hints shown)
       Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Text(
-          text = "1-Click Quick Demo Unlock",
+          text = "Quick Role Access",
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -461,7 +479,7 @@ private fun PinPadCard(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = "Owner (${securityState.pinConfig.ownerPin})",
+              text = "Owner Mode",
               style = MaterialTheme.typography.labelMedium,
             )
           }
@@ -482,7 +500,7 @@ private fun PinPadCard(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = "Staff (${securityState.pinConfig.staffPin})",
+              text = "Staff Counter",
               style = MaterialTheme.typography.labelMedium,
             )
           }

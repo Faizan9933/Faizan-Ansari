@@ -43,6 +43,16 @@ class PharmacyRepository(
   suspend fun ensureSeeded() {
     seedMutex.withLock {
       val now = System.currentTimeMillis()
+      if (pinPreferences.resetLegacyShortPinsIfNeeded()) {
+        dao.insertAuditLog(
+          AuditLogEntity(
+            actionType = "PIN_RESET_6_DIGIT",
+            description = "Automatically reset legacy 4-digit PINs for 6-digit PIN upgrade",
+            role = UserRole.OWNER.badgeLabel,
+            timestamp = now,
+          )
+        )
+      }
       val existingCount = dao.countMedicines()
       if (existingCount == 0) {
         val allSeed = SeedData.initialMedicines(SeedData.SEED_BASELINE_MILLIS)
@@ -386,10 +396,10 @@ class PharmacyRepository(
       backupAdapter.fromJson(jsonText)
         ?: throw IllegalArgumentException("Invalid JSON backup format")
     val ownerPin =
-      payload.ownerPin.takeIf { it.length == 4 && it.all(Char::isDigit) }
+      payload.ownerPin.takeIf { PinConfig.isValidPin(it) }
         ?: PinConfig.DEFAULT_OWNER_PIN
     val staffPin =
-      payload.staffPin.takeIf { it.length == 4 && it.all(Char::isDigit) }
+      payload.staffPin.takeIf { PinConfig.isValidPin(it) }
         ?: PinConfig.DEFAULT_STAFF_PIN
     if (ownerPin == staffPin) {
       throw IllegalArgumentException("Backup contains identical Owner & Staff PINs")

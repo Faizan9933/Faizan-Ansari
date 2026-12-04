@@ -2,12 +2,14 @@ package com.example
 
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,23 +20,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -78,11 +86,10 @@ import com.example.data.local.PharmacyDatabase
 import com.example.data.local.PinPreferences
 import com.example.data.model.InvoiceItem
 import com.example.data.model.UserRole
+import com.example.data.remote.FirebaseSafeInitializer
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.remote.GoogleAuthManager
 import com.example.data.repository.PharmacyRepository
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
 import com.example.ui.AppTab
 import com.example.ui.PharmacyViewModel
 import com.example.ui.PharmacyViewModelFactory
@@ -99,6 +106,8 @@ import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.FaizanPharmacyTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.InvoiceShareAndPrint
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,28 +120,128 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
-    val database = PharmacyDatabase.getInstance(applicationContext)
-    val dao = database.pharmacyDao()
-    val pinPrefs = PinPreferences(applicationContext)
-    val moshi = Moshi.Builder().build()
-    val itemsAdapter =
-      moshi.adapter<List<InvoiceItem>>(
-        Types.newParameterizedType(List::class.java, InvoiceItem::class.java)
-      )
-    val syncManager =
-      FirestoreSyncManager(
-        appContext = applicationContext,
-        dao = dao,
-        serializeItems = { items -> itemsAdapter.toJson(items) },
-      )
-    val googleAuthManager = GoogleAuthManager(applicationContext)
-    val repository = PharmacyRepository(dao, pinPrefs, syncManager)
-    val factory = PharmacyViewModelFactory(repository, googleAuthManager, syncManager)
+    var fatalStartupError: String? = null
+    var factory: PharmacyViewModelFactory? = null
+
+    try {
+      FirebaseSafeInitializer.ensureInitialized(applicationContext)
+
+      val database = PharmacyDatabase.getInstance(applicationContext)
+      val dao = database.pharmacyDao()
+      val pinPrefs = PinPreferences(applicationContext)
+      val moshi = Moshi.Builder().build()
+      val itemsAdapter =
+        moshi.adapter<List<InvoiceItem>>(
+          Types.newParameterizedType(List::class.java, InvoiceItem::class.java)
+        )
+      val syncManager =
+        runCatching {
+            FirestoreSyncManager(
+              appContext = applicationContext,
+              dao = dao,
+              serializeItems = { items -> itemsAdapter.toJson(items) },
+            )
+          }
+          .onFailure { t ->
+            Log.e("MainActivity", "FirestoreSyncManager init failed safely", t)
+            FirebaseSafeInitializer.recordNotice(
+              "Cloud sync disabled (${t.localizedMessage ?: "init error"}). Running 100% offline."
+            )
+          }
+          .getOrNull()
+
+      val googleAuthManager =
+        runCatching { GoogleAuthManager(applicationContext) }
+          .onFailure { t ->
+            Log.e("MainActivity", "GoogleAuthManager init failed safely", t)
+            FirebaseSafeInitializer.recordNotice(
+              "Google Sign-In unavailable (${t.localizedMessage ?: "init error"}). Running 100% offline."
+            )
+          }
+          .getOrNull()
+
+      val repository = PharmacyRepository(dao, pinPrefs, syncManager)
+      factory = PharmacyViewModelFactory(repository, googleAuthManager, syncManager)
+    } catch (t: Throwable) {
+      Log.e("MainActivity", "Fatal startup failure caught safely", t)
+      fatalStartupError = t.localizedMessage ?: t.javaClass.simpleName
+    }
 
     setContent {
       FaizanPharmacyTheme {
-        val viewModel: PharmacyViewModel = viewModel(factory = factory)
-        FaizanPharmacyApp(viewModel = viewModel)
+        val activeFactory = factory
+        if (activeFactory == null || fatalStartupError != null) {
+          StartupFallbackScreen(
+            errorMessage =
+              fatalStartupError ?: "Unable to initialize local storage. Please restart the app."
+          )
+        } else {
+          val viewModel: PharmacyViewModel = viewModel(factory = activeFactory)
+          FaizanPharmacyApp(viewModel = viewModel)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun StartupFallbackScreen(errorMessage: String) {
+  Surface(
+    modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    color = MaterialTheme.colorScheme.background,
+  ) {
+    Column(
+      modifier = Modifier.fillMaxSize().padding(20.dp),
+      verticalArrangement = Arrangement.Center,
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      StartupErrorBanner(
+        message = "Startup Error: $errorMessage",
+        onDismiss = null,
+      )
+    }
+  }
+}
+
+@Composable
+private fun StartupErrorBanner(
+  message: String,
+  onDismiss: (() -> Unit)?,
+  modifier: Modifier = Modifier,
+) {
+  Card(
+    modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("startup_error_banner"),
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.WarningAmber,
+        contentDescription = "Startup warning",
+        tint = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.size(22.dp),
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.weight(1f),
+      )
+      if (onDismiss != null) {
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("dismiss_startup_error_btn"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Close,
+            contentDescription = "Dismiss error banner",
+            tint = MaterialTheme.colorScheme.onErrorContainer,
+          )
+        }
       }
     }
   }
@@ -152,6 +261,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
   val posState by viewModel.posState.collectAsStateWithLifecycle()
   val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
   val cloudAccountState by viewModel.cloudAccountState.collectAsStateWithLifecycle()
+  val startupError by viewModel.startupError.collectAsStateWithLifecycle()
 
   var showSplash by rememberSaveable { mutableStateOf(true) }
   var showAddEditor by remember { mutableStateOf(false) }
@@ -161,7 +271,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
   var deletingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
 
   LaunchedEffect(Unit) {
-    viewModel.attemptAutoSignIn(context)
+    runCatching { viewModel.attemptAutoSignIn(context) }
     viewModel.messages.collect { msg ->
       snackbarHostState.showSnackbar(msg)
     }
@@ -253,13 +363,24 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
     if (showSplash) {
       SplashScreen(onFinished = { showSplash = false })
     } else if (securityState.isLocked || securityState.activeRole == null) {
-      LockScreen(
-        securityState = securityState,
-        onDigitPress = viewModel::onPinDigitPressed,
-        onBackspace = viewModel::onPinBackspace,
-        onClear = viewModel::onPinClear,
-        onQuickDemoUnlock = viewModel::quickDemoUnlock,
-      )
+      Column(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible = startupError != null) {
+          StartupErrorBanner(
+            message = startupError.orEmpty(),
+            onDismiss = viewModel::dismissStartupError,
+            modifier = Modifier.statusBarsPadding(),
+          )
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          LockScreen(
+            securityState = securityState,
+            onDigitPress = viewModel::onPinDigitPressed,
+            onBackspace = viewModel::onPinBackspace,
+            onClear = viewModel::onPinClear,
+            onQuickDemoUnlock = viewModel::quickDemoUnlock,
+          )
+        }
+      }
     } else {
       val role = securityState.activeRole ?: UserRole.STAFF
       val visibleTabs =
@@ -321,37 +442,37 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                       fontWeight = FontWeight.Bold,
                       maxLines = 1,
                     )
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Surface(
-                      color =
-                        if (role == UserRole.OWNER) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.secondaryContainer,
-                      shape = RoundedCornerShape(6.dp),
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                      Text(
-                        text = role.displayName,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                      Surface(
                         color =
-                          if (role == UserRole.OWNER) MaterialTheme.colorScheme.onPrimaryContainer
-                          else MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                          if (role == UserRole.OWNER) MaterialTheme.colorScheme.primaryContainer
+                          else MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(6.dp),
+                      ) {
+                        Text(
+                          text = role.displayName,
+                          style = MaterialTheme.typography.labelSmall,
+                          fontWeight = FontWeight.SemiBold,
+                          color =
+                            if (role == UserRole.OWNER) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSecondaryContainer,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                      }
+                      val mins = securityState.remainingSeconds / 60
+                      val secs = securityState.remainingSeconds % 60
+                      Text(
+                        text = String.format(Locale.US, "Auto-lock %d:%02d", mins, secs),
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     }
-                    val mins = securityState.remainingSeconds / 60
-                    val secs = securityState.remainingSeconds % 60
-                    Text(
-                      text = String.format(Locale.US, "Auto-lock %d:%02d", mins, secs),
-                      fontFamily = JetBrainsMonoFamily,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                   }
                 }
-              }
               },
               actions = {
                 FilledTonalButton(
@@ -395,118 +516,126 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
             }
           },
         ) { innerPadding ->
-          Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            if (useRail) {
-              NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                visibleTabs.forEach { tab ->
-                  val selected = activeTab == tab
-                  NavigationRailItem(
-                    selected = selected,
-                    onClick = { viewModel.selectTab(tab) },
-                    icon = {
-                      Icon(
-                        imageVector = tabIcon(tab, selected),
-                        contentDescription = tab.label,
-                      )
-                    },
-                    label = { Text(tab.label) },
-                    modifier = Modifier.testTag("rail_${tab.name.lowercase()}"),
-                  )
+          Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            AnimatedVisibility(visible = startupError != null) {
+              StartupErrorBanner(
+                message = startupError.orEmpty(),
+                onDismiss = viewModel::dismissStartupError,
+              )
+            }
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+              if (useRail) {
+                NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                  visibleTabs.forEach { tab ->
+                    val selected = activeTab == tab
+                    NavigationRailItem(
+                      selected = selected,
+                      onClick = { viewModel.selectTab(tab) },
+                      icon = {
+                        Icon(
+                          imageVector = tabIcon(tab, selected),
+                          contentDescription = tab.label,
+                        )
+                      },
+                      label = { Text(tab.label) },
+                      modifier = Modifier.testTag("rail_${tab.name.lowercase()}"),
+                    )
+                  }
                 }
               }
-            }
 
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-              when (activeTab) {
-                AppTab.DASHBOARD -> {
-                  DashboardScreen(
-                    dashboard = dashboardState,
-                    activeRole = role,
-                    onQuickRestockClick = { restockingMedicine = it },
-                    onMrpExpiryBackClick = { mrpExpiryMedicine = it },
-                    onOpenPos = { viewModel.selectTab(AppTab.POS) },
-                    onOpenInventory = { filter -> viewModel.openInventoryWithFilter(filter) },
-                  )
-                }
-                AppTab.INVENTORY -> {
-                  InventoryScreen(
-                    state = inventoryState,
-                    activeRole = role,
-                    onSearchChange = viewModel::setInventoryQuery,
-                    onFilterChange = viewModel::setInventoryFilter,
-                    onDosageFormSelect = viewModel::setInventoryDosageForm,
-                    onAddNewClick = { showAddEditor = true },
-                    onEditClick = { editingMedicine = it },
-                    onRestockClick = { restockingMedicine = it },
-                    onMrpExpiryClick = { mrpExpiryMedicine = it },
-                    onDeleteClick = { deletingMedicine = it },
-                    onAddToBillClick = { med ->
-                      viewModel.addToCart(med)
-                      viewModel.selectTab(AppTab.POS)
-                    },
-                    onImportCsvClick = {
-                      csvImportLauncher.launch(
-                        arrayOf(
-                          "text/csv",
-                          "text/comma-separated-values",
-                          "application/csv",
-                          "text/plain",
-                          "*/*",
+              Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                when (activeTab) {
+                  AppTab.DASHBOARD -> {
+                    DashboardScreen(
+                      dashboard = dashboardState,
+                      activeRole = role,
+                      onQuickRestockClick = { restockingMedicine = it },
+                      onMrpExpiryBackClick = { mrpExpiryMedicine = it },
+                      onOpenPos = { viewModel.selectTab(AppTab.POS) },
+                      onOpenInventory = { filter -> viewModel.openInventoryWithFilter(filter) },
+                    )
+                  }
+                  AppTab.INVENTORY -> {
+                    InventoryScreen(
+                      state = inventoryState,
+                      activeRole = role,
+                      onSearchChange = viewModel::setInventoryQuery,
+                      onFilterChange = viewModel::setInventoryFilter,
+                      onDosageFormSelect = viewModel::setInventoryDosageForm,
+                      onAddNewClick = { showAddEditor = true },
+                      onEditClick = { editingMedicine = it },
+                      onRestockClick = { restockingMedicine = it },
+                      onMrpExpiryClick = { mrpExpiryMedicine = it },
+                      onDeleteClick = { deletingMedicine = it },
+                      onAddToBillClick = { med ->
+                        viewModel.addToCart(med)
+                        viewModel.selectTab(AppTab.POS)
+                      },
+                      onImportCsvClick = {
+                        csvImportLauncher.launch(
+                          arrayOf(
+                            "text/csv",
+                            "text/comma-separated-values",
+                            "application/csv",
+                            "text/plain",
+                            "*/*",
+                          )
                         )
-                      )
-                    },
-                    onExportCsvClick = {
-                      val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                      csvExportLauncher.launch("faizan_pharmacy_stock_$stamp.csv")
-                    },
-                  )
-                }
-                AppTab.POS -> {
-                  PosBillingScreen(
-                    state = posState,
-                    onSearchChange = viewModel::setPosQuery,
-                    onDosageFormSelect = viewModel::setPosDosageForm,
-                    onCustomerNameChange = viewModel::setCustomerName,
-                    onCustomerMobileChange = viewModel::setCustomerMobile,
-                    onDiscountChange = viewModel::setDiscountPercent,
-                    onAddToCart = viewModel::addToCart,
-                    onUpdateCartQuantity = viewModel::updateCartQuantity,
-                    onClearCart = viewModel::clearCart,
-                    onGenerateBill = viewModel::generateBill,
-                    onOpenInvoice = viewModel::openInvoicePreview,
-                    onPrintInvoice = { invoice ->
-                      val items = viewModel.parseInvoiceItems(invoice)
-                      InvoiceShareAndPrint.printInvoice(context, invoice, items)
-                    },
-                    onCopyWhatsApp = { invoice ->
-                      val items = viewModel.parseInvoiceItems(invoice)
-                      val text = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items)
-                      InvoiceShareAndPrint.copyToClipboard(context, "WhatsApp Bill", text)
-                      viewModel.notifyMessage("Bill copied for WhatsApp")
-                    },
-                  )
-                }
-                AppTab.ADMIN -> {
-                  AdminScreen(
-                    pinConfig = securityState.pinConfig,
-                    auditLogs = auditLogs,
-                    cloudAccountState = cloudAccountState,
-                    onGoogleSignIn = { viewModel.signInWithGoogle(context) },
-                    onGoogleSignOut = viewModel::signOutGoogle,
-                    onSyncNow = viewModel::syncNow,
-                    onUpdatePins = viewModel::updatePins,
-                    onBackupJson = {
-                      val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                      jsonBackupLauncher.launch("faizan_pharmacy_backup_$stamp.json")
-                    },
-                    onRestoreJson = {
-                      jsonRestoreLauncher.launch(arrayOf("application/json", "*/*"))
-                    },
-                    onExportCsv = {
-                      val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                      csvExportLauncher.launch("faizan_pharmacy_stock_$stamp.csv")
-                    },
-                  )
+                      },
+                      onExportCsvClick = {
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                        csvExportLauncher.launch("faizan_pharmacy_stock_$stamp.csv")
+                      },
+                    )
+                  }
+                  AppTab.POS -> {
+                    PosBillingScreen(
+                      state = posState,
+                      onSearchChange = viewModel::setPosQuery,
+                      onDosageFormSelect = viewModel::setPosDosageForm,
+                      onCustomerNameChange = viewModel::setCustomerName,
+                      onCustomerMobileChange = viewModel::setCustomerMobile,
+                      onDiscountChange = viewModel::setDiscountPercent,
+                      onAddToCart = viewModel::addToCart,
+                      onUpdateCartQuantity = viewModel::updateCartQuantity,
+                      onClearCart = viewModel::clearCart,
+                      onGenerateBill = viewModel::generateBill,
+                      onOpenInvoice = viewModel::openInvoicePreview,
+                      onPrintInvoice = { invoice ->
+                        val items = viewModel.parseInvoiceItems(invoice)
+                        InvoiceShareAndPrint.printInvoice(context, invoice, items)
+                      },
+                      onCopyWhatsApp = { invoice ->
+                        val items = viewModel.parseInvoiceItems(invoice)
+                        val text = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items)
+                        InvoiceShareAndPrint.copyToClipboard(context, "WhatsApp Bill", text)
+                        viewModel.notifyMessage("Bill copied for WhatsApp")
+                      },
+                    )
+                  }
+                  AppTab.ADMIN -> {
+                    AdminScreen(
+                      pinConfig = securityState.pinConfig,
+                      auditLogs = auditLogs,
+                      cloudAccountState = cloudAccountState,
+                      onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+                      onGoogleSignOut = viewModel::signOutGoogle,
+                      onSyncNow = viewModel::syncNow,
+                      onUpdatePins = viewModel::updatePins,
+                      onBackupJson = {
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                        jsonBackupLauncher.launch("faizan_pharmacy_backup_$stamp.json")
+                      },
+                      onRestoreJson = {
+                        jsonRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+                      },
+                      onExportCsv = {
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                        csvExportLauncher.launch("faizan_pharmacy_stock_$stamp.csv")
+                      },
+                    )
+                  }
                 }
               }
             }
@@ -565,9 +694,10 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                 viewModel.deleteMedicine(med)
                 deletingMedicine = null
               },
-              colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.error
-              ),
+              colors =
+                androidx.compose.material3.ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.error
+                ),
             ) {
               Text("Delete")
             }

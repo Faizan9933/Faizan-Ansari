@@ -11,12 +11,9 @@ import com.example.data.remote.FirestoreKeyUtils.toFirestoreCreateMap
 import com.example.data.remote.FirestoreKeyUtils.toFirestoreUpdateMap
 import com.example.data.remote.FirestoreKeyUtils.toInvoiceItems
 import com.example.data.remote.FirestoreKeyUtils.toLocalEntity
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.firestore
 import com.google.firebase.firestore.snapshots
 import java.util.Collections
 import java.util.Locale
@@ -56,16 +53,6 @@ class FirestoreSyncManager(
   private val dao: PharmacyDao,
   private val serializeItems: (List<InvoiceItem>) -> String,
 ) {
-  private val firestore: FirebaseFirestore by lazy {
-    val dbIdRes = appContext.resources.getIdentifier("firestore_database_id", "string", appContext.packageName)
-    if (dbIdRes != 0) {
-      val dbId = appContext.getString(dbIdRes)
-      if (dbId.isNotBlank()) FirebaseFirestore.getInstance(dbId) else Firebase.firestore
-    } else {
-      Firebase.firestore
-    }
-  }
-
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val syncMutex = Mutex()
   private var activeListenersJob: Job? = null
@@ -77,17 +64,26 @@ class FirestoreSyncManager(
   private val _syncState = MutableStateFlow<CloudSyncState>(CloudSyncState.SignedOut)
   val syncState: StateFlow<CloudSyncState> = _syncState.asStateFlow()
 
-  private fun medicinesRef(uid: String) =
-    firestore.collection("users").document(uid).collection("medicines")
+  private fun safeFirestore(): FirebaseFirestore? = FirebaseSafeInitializer.safeFirestore(appContext)
 
-  private fun billsRef(uid: String) =
-    firestore.collection("users").document(uid).collection("bills")
+  private fun medicinesRef(db: FirebaseFirestore, uid: String) =
+    db.collection("users").document(uid).collection("medicines")
+
+  private fun billsRef(db: FirebaseFirestore, uid: String) =
+    db.collection("users").document(uid).collection("bills")
 
   private fun currentUidOrNull(): String? =
-    Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+    runCatching {
+      FirebaseSafeInitializer.safeAuth(appContext)?.currentUser?.uid?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 
   suspend fun startSync(uid: String) {
     if (uid.isBlank()) return
+    val db = safeFirestore()
+    if (db == null) {
+      _syncState.value = CloudSyncState.Error("Cloud Firestore unavailable; running offline")
+      return
+    }
     if (activeUid == uid && activeListenersJob?.isActive == true) {
       syncOnce(uid)
       return
@@ -95,7 +91,7 @@ class FirestoreSyncManager(
     stopSync()
     activeUid = uid
     syncOnce(uid)
-    startRealtimeListeners(uid)
+    startRealtimeListeners(db, uid)
   }
 
   suspend fun stopSync() {
@@ -115,13 +111,16 @@ class FirestoreSyncManager(
   suspend fun syncOnce(uidOverride: String? = null): Result<Unit> {
     val uid = uidOverride ?: currentUidOrNull()
       ?: return Result.failure(IllegalStateException("Sign in with Google to sync with Firestore"))
+    val db = safeFirestore()
+      ?: return Result.failure(IllegalStateException("Cloud Firestore unavailable; running offline"))
+
     _syncState.value = CloudSyncState.Syncing
     return try {
       syncMutex.withLock {
         val medPath = "users/$uid/medicines"
         val medSnapshot =
           try {
-            medicinesRef(uid).get().await()
+            medicinesRef(db, uid).get().await()
           } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, medPath)
           }
@@ -165,13 +164,13 @@ class FirestoreSyncManager(
           }
         }
         if (medsToPush.isNotEmpty()) {
-          pushMedicinesInternal(uid, medsToPush)
+          pushMedicinesInternal(db, uid, medsToPush)
         }
 
         val billPath = "users/$uid/bills"
         val billSnapshot =
           try {
-            billsRef(uid).get().await()
+            billsRef(db, uid).get().await()
           } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, billPath)
           }
@@ -216,7 +215,7 @@ class FirestoreSyncManager(
         val billsToPush =
           localInvoices.filter { it.invoiceNumber.isNotBlank() && it.invoiceNumber.trim() !in cloudBillNumbers }
         for (invoice in billsToPush) {
-          pushBillInternal(uid, invoice, emptyList())
+          pushBillInternal(db, uid, invoice, emptyList())
         }
 
         val finalMedCount = dao.countMedicines()
@@ -231,19 +230,19 @@ class FirestoreSyncManager(
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
-    } catch (e: Exception) {
-      Log.e("FirestoreSyncManager", "Initial sync failed", e)
-      _syncState.value = CloudSyncState.Error(e.message ?: "Cloud sync failed")
-      Result.failure(e)
+    } catch (t: Throwable) {
+      Log.e("FirestoreSyncManager", "Initial sync failed", t)
+      _syncState.value = CloudSyncState.Error(t.message ?: "Cloud sync failed")
+      Result.failure(t)
     }
   }
 
-  private fun startRealtimeListeners(uid: String) {
+  private fun startRealtimeListeners(db: FirebaseFirestore, uid: String) {
     activeListenersJob?.cancel()
     activeListenersJob =
       scope.launch {
         launch {
-          medicinesRef(uid)
+          medicinesRef(db, uid)
             .snapshots()
             .catch { error ->
               val fsError =
@@ -295,7 +294,7 @@ class FirestoreSyncManager(
         }
 
         launch {
-          billsRef(uid)
+          billsRef(db, uid)
             .snapshots()
             .catch { error ->
               val fsError =
@@ -355,28 +354,34 @@ class FirestoreSyncManager(
 
   suspend fun pushMedicineUpsert(medicine: MedicineEntity, previousBrandName: String? = null) {
     val uid = currentUidOrNull() ?: return
+    val db = safeFirestore() ?: return
     val newDocId = FirestoreKeyUtils.medicineDocId(medicine.brandName)
     if (!previousBrandName.isNullOrBlank()) {
       val oldDocId = FirestoreKeyUtils.medicineDocId(previousBrandName)
       if (oldDocId != newDocId) {
         val oldPath = "users/$uid/medicines/$oldDocId"
         try {
-          medicinesRef(uid).document(oldDocId).delete().await()
+          medicinesRef(db, uid).document(oldDocId).delete().await()
           knownMedicineDocIds.remove(oldDocId)
         } catch (e: CancellationException) {
           throw e
-        } catch (e: Exception) {
-          Log.w("FirestoreSyncManager", "Delete old renamed medicine doc skipped: $oldPath", e)
+        } catch (t: Throwable) {
+          Log.w("FirestoreSyncManager", "Delete old renamed medicine doc skipped: $oldPath", t)
         }
       }
     }
-    pushMedicinesInternal(uid, listOf(medicine))
+    runCatching { pushMedicinesInternal(db, uid, listOf(medicine)) }
+      .onFailure { err ->
+        if (err is CancellationException) throw err
+        Log.e("FirestoreSyncManager", "Medicine sync skipped (kept offline in Room)", err)
+      }
   }
 
   suspend fun pushMedicinesBatch(medicines: List<MedicineEntity>) {
     val uid = currentUidOrNull() ?: return
+    val db = safeFirestore() ?: return
     if (medicines.isEmpty()) return
-    runCatching { pushMedicinesInternal(uid, medicines) }
+    runCatching { pushMedicinesInternal(db, uid, medicines) }
       .onFailure { err ->
         if (err is CancellationException) throw err
         Log.e("FirestoreSyncManager", "Batch medicine sync failed (kept offline in Room)", err)
@@ -385,34 +390,40 @@ class FirestoreSyncManager(
 
   suspend fun pushMedicineDelete(brandName: String) {
     val uid = currentUidOrNull() ?: return
+    val db = safeFirestore() ?: return
     val docId = FirestoreKeyUtils.medicineDocId(brandName)
     val path = "users/$uid/medicines/$docId"
     try {
-      medicinesRef(uid).document(docId).delete().await()
+      medicinesRef(db, uid).document(docId).delete().await()
       knownMedicineDocIds.remove(docId)
     } catch (e: CancellationException) {
       throw e
-    } catch (e: Exception) {
-      runCatching { handleFirestoreError(e, OperationType.DELETE, path) }
+    } catch (t: Throwable) {
+      runCatching { handleFirestoreError(t, OperationType.DELETE, path) }
     }
   }
 
   suspend fun pushBill(invoice: SaleInvoiceEntity, items: List<InvoiceItem>) {
     val uid = currentUidOrNull() ?: return
-    runCatching { pushBillInternal(uid, invoice, items) }
+    val db = safeFirestore() ?: return
+    runCatching { pushBillInternal(db, uid, invoice, items) }
       .onFailure { err ->
         if (err is CancellationException) throw err
         Log.e("FirestoreSyncManager", "Bill sync failed (kept offline in Room)", err)
       }
   }
 
-  private suspend fun pushMedicinesInternal(uid: String, medicines: List<MedicineEntity>) {
+  private suspend fun pushMedicinesInternal(
+    db: FirebaseFirestore,
+    uid: String,
+    medicines: List<MedicineEntity>,
+  ) {
     medicines.chunked(350).forEach { chunk ->
-      val batch = firestore.batch()
+      val batch = db.batch()
       val createdIds = mutableListOf<String>()
       for (med in chunk) {
         val docId = FirestoreKeyUtils.medicineDocId(med.brandName)
-        val docRef = medicinesRef(uid).document(docId)
+        val docRef = medicinesRef(db, uid).document(docId)
         if (docId in knownMedicineDocIds) {
           batch.update(docRef, med.toFirestoreUpdateMap())
         } else {
@@ -426,9 +437,8 @@ class FirestoreSyncManager(
         knownMedicineDocIds.addAll(createdIds)
       } catch (e: FirebaseFirestoreException) {
         if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-          // Document may have been deleted externally; fall back individually
           for (med in chunk) {
-            upsertSingleMedicine(uid, med)
+            upsertSingleMedicine(db, uid, med)
           }
         } else {
           handleFirestoreError(e, OperationType.WRITE, collectionPath)
@@ -439,9 +449,13 @@ class FirestoreSyncManager(
     }
   }
 
-  private suspend fun upsertSingleMedicine(uid: String, med: MedicineEntity) {
+  private suspend fun upsertSingleMedicine(
+    db: FirebaseFirestore,
+    uid: String,
+    med: MedicineEntity,
+  ) {
     val docId = FirestoreKeyUtils.medicineDocId(med.brandName)
-    val docRef = medicinesRef(uid).document(docId)
+    val docRef = medicinesRef(db, uid).document(docId)
     val path = "users/$uid/medicines/$docId"
     try {
       if (docId in knownMedicineDocIds) {
@@ -461,12 +475,13 @@ class FirestoreSyncManager(
   }
 
   private suspend fun pushBillInternal(
+    db: FirebaseFirestore,
     uid: String,
     invoice: SaleInvoiceEntity,
     parsedItemsOverride: List<InvoiceItem>,
   ) {
     val docId = FirestoreKeyUtils.billDocId(invoice.invoiceNumber)
-    val docRef = billsRef(uid).document(docId)
+    val docRef = billsRef(db, uid).document(docId)
     val path = "users/$uid/bills/$docId"
     try {
       if (docId in knownBillDocIds) return

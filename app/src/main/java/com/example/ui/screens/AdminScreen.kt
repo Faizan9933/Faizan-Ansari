@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,8 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
@@ -69,13 +74,13 @@ fun AdminScreen(
   onGoogleSignIn: () -> Unit,
   onGoogleSignOut: () -> Unit,
   onSyncNow: () -> Unit,
-  onUpdatePins: (String, String) -> Unit,
+  onUpdatePins: (String, String) -> Boolean,
   onBackupJson: () -> Unit,
   onRestoreJson: () -> Unit,
   onExportCsv: () -> Unit,
 ) {
-  var ownerPinInput by remember(pinConfig.ownerPin) { mutableStateOf(pinConfig.ownerPin) }
-  var staffPinInput by remember(pinConfig.staffPin) { mutableStateOf(pinConfig.staffPin) }
+  var ownerPinInput by remember { mutableStateOf("") }
+  var staffPinInput by remember { mutableStateOf("") }
   var roleFilter by remember { mutableStateOf<String?>(null) }
 
   val visibleLogs =
@@ -305,49 +310,83 @@ fun AdminScreen(
       }
     }
 
-    // PIN Management Card
+    // PIN Management Card (6-digit masked inputs, zero hints)
     item {
       Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
       ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("Security Access PINs (4 Digits)", style = MaterialTheme.typography.titleMedium)
+            Text("Change Security PINs (6 Digits)", style = MaterialTheme.typography.titleMedium)
+          }
+
+          if (pinConfig.legacyPinsReset) {
+            Surface(
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = "Old 4-digit PINs were automatically reset. Enter new 6-digit PINs below.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              )
+            }
           }
 
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-              value = ownerPinInput,
-              onValueChange = { ownerPinInput = it.filter(Char::isDigit).take(4) },
-              label = { Text("Owner PIN") },
-              visualTransformation = PasswordVisualTransformation(),
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-              singleLine = true,
-              modifier = Modifier.weight(1f).testTag("owner_pin_input"),
-            )
-            OutlinedTextField(
-              value = staffPinInput,
-              onValueChange = { staffPinInput = it.filter(Char::isDigit).take(4) },
-              label = { Text("Staff Counter PIN") },
-              visualTransformation = PasswordVisualTransformation(),
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-              singleLine = true,
-              modifier = Modifier.weight(1f).testTag("staff_pin_input"),
-            )
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              OutlinedTextField(
+                value = ownerPinInput,
+                onValueChange = { ownerPinInput = it.filter(Char::isDigit).take(PinConfig.PIN_LENGTH) },
+                label = { Text("New Owner PIN") },
+                placeholder = { Text("••••••") },
+                visualTransformation = PasswordVisualTransformation('\u2022'),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("owner_pin_input"),
+              )
+              PinDotsIndicator(enteredCount = ownerPinInput.length)
+            }
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              OutlinedTextField(
+                value = staffPinInput,
+                onValueChange = { staffPinInput = it.filter(Char::isDigit).take(PinConfig.PIN_LENGTH) },
+                label = { Text("New Staff PIN") },
+                placeholder = { Text("••••••") },
+                visualTransformation = PasswordVisualTransformation('\u2022'),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("staff_pin_input"),
+              )
+              PinDotsIndicator(enteredCount = staffPinInput.length)
+            }
           }
 
           Button(
-            onClick = { onUpdatePins(ownerPinInput, staffPinInput) },
+            onClick = {
+              if (onUpdatePins(ownerPinInput, staffPinInput)) {
+                ownerPinInput = ""
+                staffPinInput = ""
+              }
+            },
             modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("save_pins_btn"),
             shape = RoundedCornerShape(12.dp),
           ) {
-            Text("Save Updated PINs")
+            Text("Save 6-Digit PINs")
           }
         }
       }
@@ -451,5 +490,34 @@ fun AdminScreen(
     }
 
     item { Spacer(modifier = Modifier.height(24.dp)) }
+  }
+}
+
+@Composable
+private fun PinDotsIndicator(enteredCount: Int) {
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    repeat(PinConfig.PIN_LENGTH) { index ->
+      val filled = index < enteredCount
+      Box(
+        modifier =
+          Modifier.size(10.dp)
+            .clip(CircleShape)
+            .background(
+              if (filled) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.surfaceVariant
+            )
+            .border(
+              width = 1.dp,
+              color =
+                if (filled) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline,
+              shape = CircleShape,
+            )
+      )
+    }
   }
 }

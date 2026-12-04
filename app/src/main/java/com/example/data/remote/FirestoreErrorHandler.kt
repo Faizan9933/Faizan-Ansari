@@ -1,8 +1,8 @@
 package com.example.data.remote
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,7 +22,14 @@ fun handleFirestoreError(
   path: String?,
 ): Nothing {
   if (exception is CancellationException) throw exception
-  val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+  val user =
+    runCatching {
+      if (FirebaseApp.getApps(FirebaseApp.getInstance().applicationContext).isNotEmpty()) {
+        FirebaseAuth.getInstance().currentUser
+      } else {
+        null
+      }
+    }.getOrNull()
   val providerArray = JSONArray().apply {
     user?.providerData?.forEach { info ->
       put(
