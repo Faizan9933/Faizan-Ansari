@@ -51,11 +51,9 @@ class PinPreferences(private val context: Context) {
       .map { prefs ->
         val rawOwner = prefs[ownerPinKey]
         val rawStaff = prefs[staffPinKey]
-        val ownerValid = rawOwner != null && PinConfig.isValidPin(rawOwner)
-        val staffValid = rawStaff != null && PinConfig.isValidPin(rawStaff)
         PinConfig(
-          ownerPin = if (ownerValid) rawOwner!! else PinConfig.DEFAULT_OWNER_PIN,
-          staffPin = if (staffValid) rawStaff!! else PinConfig.DEFAULT_STAFF_PIN,
+          ownerPin = if (rawOwner != null && PinConfig.isValidPin(rawOwner)) rawOwner else PinConfig.DEFAULT_OWNER_PIN,
+          staffPin = if (rawStaff != null && PinConfig.isValidPin(rawStaff)) rawStaff else PinConfig.DEFAULT_STAFF_PIN,
           legacyPinsReset = prefs[legacyPinsResetKey] ?: false,
         )
       }

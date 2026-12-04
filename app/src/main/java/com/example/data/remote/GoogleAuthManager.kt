@@ -10,7 +10,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -72,10 +71,12 @@ class GoogleAuthManager(private val appContext: Context) {
 
   private fun webClientIdResult(): Result<String> =
     try {
-      val clientId = appContext.getString(R.string.default_web_client_id).trim()
+      val resId =
+        appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
+      val clientId = if (resId != 0) appContext.getString(resId).trim() else ""
       if (clientId.isBlank()) {
         Result.failure(
-          IllegalStateException("default_web_client_id in strings.xml is empty.")
+          IllegalStateException("default_web_client_id is missing or empty. Check google-services.json.")
         )
       } else {
         Result.success(clientId)
@@ -83,7 +84,7 @@ class GoogleAuthManager(private val appContext: Context) {
     } catch (t: Throwable) {
       Result.failure(
         IllegalStateException(
-          "Failed to read R.string.default_web_client_id: ${t::class.java.simpleName}: ${t.message}",
+          "Failed to read default_web_client_id: ${t::class.java.simpleName}: ${t.message}",
           t,
         )
       )
