@@ -71,6 +71,7 @@ data class CloudAccountUiState(
   val user: CloudAuthUser? = null,
   val syncState: CloudSyncState = CloudSyncState.SignedOut,
   val isAuthBusy: Boolean = false,
+  val authError: String? = null,
 )
 
 data class DashboardState(
@@ -128,6 +129,7 @@ class PharmacyViewModel(
 
   private val _isAuthBusy = MutableStateFlow(false)
   private val _authUser = MutableStateFlow<CloudAuthUser?>(runCatching { googleAuthManager?.currentUser() }.getOrNull())
+  private val _authError = MutableStateFlow<String?>(null)
   private val _localStartupError = MutableStateFlow<String?>(null)
 
   val startupError: StateFlow<String?> =
@@ -141,8 +143,9 @@ class PharmacyViewModel(
         _authUser,
         syncManager?.syncState ?: MutableStateFlow(CloudSyncState.SignedOut),
         _isAuthBusy,
-      ) { user, sync, busy ->
-        CloudAccountUiState(user = user, syncState = sync, isAuthBusy = busy)
+        _authError,
+      ) { user, sync, busy, authErr ->
+        CloudAccountUiState(user = user, syncState = sync, isAuthBusy = busy, authError = authErr)
       }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CloudAccountUiState())
 
@@ -341,19 +344,21 @@ class PharmacyViewModel(
         auth.authState
           .catch { err ->
             if (err is CancellationException) throw err
-            _localStartupError.value =
-              "Cloud Auth unavailable (${err.localizedMessage ?: "offline"}). Running offline."
+            val detail = "${err::class.java.simpleName}: ${err.message ?: err.toString()}"
+            _authError.value = detail
+            _localStartupError.value = detail
           }
           .collect { user ->
             _authUser.value = user
             if (user != null) {
+              _authError.value = null
               runCatching {
                 seedJob.join()
                 syncManager?.startSync(user.uid)
               }.onFailure { err ->
                 if (err is CancellationException) throw err
-                _localStartupError.value =
-                  "Cloud sync paused (${err.localizedMessage ?: "offline"})."
+                val detail = "${err::class.java.simpleName}: ${err.message ?: err.toString()}"
+                _localStartupError.value = detail
               }
             } else {
               runCatching { syncManager?.stopSync() }
@@ -378,19 +383,35 @@ class PharmacyViewModel(
 
   fun signInWithGoogle(activityContext: Context) {
     recordUserActivity()
-    val auth = googleAuthManager ?: return
+    val auth = googleAuthManager
+    if (auth == null) {
+      val msg = FirebaseSafeInitializer.lastErrorDetail ?: "GoogleAuthManager was not initialized."
+      _authError.value = msg
+      emitMessage(msg)
+      return
+    }
     if (_isAuthBusy.value) return
     viewModelScope.launch {
       _isAuthBusy.value = true
+      _authError.value = null
       try {
         auth
           .signInWithGoogle(activityContext)
           .onSuccess { user ->
+            _authError.value = null
             emitMessage("Signed in as ${user.email.ifBlank { user.displayName }} • Syncing cloud data")
           }
           .onFailure { err ->
-            emitMessage(err.message ?: "Google Sign-In failed")
+            val exactMsg = err.message ?: "${err::class.java.simpleName}: ${err.toString()}"
+            _authError.value = exactMsg
+            emitMessage(exactMsg)
           }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        val exactMsg = "${t::class.java.simpleName}: ${t.message ?: t.toString()}"
+        _authError.value = exactMsg
+        emitMessage(exactMsg)
       } finally {
         _isAuthBusy.value = false
       }

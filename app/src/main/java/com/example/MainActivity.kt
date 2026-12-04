@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
           .onFailure { t ->
             Log.e("MainActivity", "FirestoreSyncManager init failed safely", t)
             FirebaseSafeInitializer.recordNotice(
-              "Cloud sync disabled (${t.localizedMessage ?: "init error"}). Running 100% offline."
+              "FirestoreSyncManager error: ${t::class.java.simpleName}: ${t.message ?: t.toString()}"
             )
           }
           .getOrNull()
@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
           .onFailure { t ->
             Log.e("MainActivity", "GoogleAuthManager init failed safely", t)
             FirebaseSafeInitializer.recordNotice(
-              "Google Sign-In unavailable (${t.localizedMessage ?: "init error"}). Running 100% offline."
+              "GoogleAuthManager error: ${t::class.java.simpleName}: ${t.message ?: t.toString()}"
             )
           }
           .getOrNull()

@@ -10,6 +10,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -31,12 +32,14 @@ data class CloudAuthUser(
 )
 
 class GoogleAuthManager(private val appContext: Context) {
-  private fun safeCredentialManager(): CredentialManager? =
+  private fun safeCredentialManagerResult(): Result<CredentialManager> =
     try {
-      CredentialManager.create(appContext)
+      Result.success(CredentialManager.create(appContext))
     } catch (t: Throwable) {
-      Log.w("GoogleAuthManager", "CredentialManager unavailable on device", t)
-      null
+      Log.e("GoogleAuthManager", "CredentialManager.create failed", t)
+      Result.failure(
+        IllegalStateException("${t::class.java.simpleName}: ${t.message ?: t.toString()}", t)
+      )
     }
 
   private fun safeAuth(): FirebaseAuth? = FirebaseSafeInitializer.safeAuth(appContext)
@@ -58,7 +61,7 @@ class GoogleAuthManager(private val appContext: Context) {
       .onFailure { t ->
         Log.e("GoogleAuthManager", "Failed to attach AuthStateListener", t)
         FirebaseSafeInitializer.recordNotice(
-          "Firebase Auth listener failed (${t.localizedMessage ?: "offline"}). Running offline."
+          "AuthStateListener error: ${t::class.java.simpleName}: ${t.message ?: t.toString()}"
         )
       }
     awaitClose { runCatching { auth.removeAuthStateListener(listener) } }
@@ -67,11 +70,24 @@ class GoogleAuthManager(private val appContext: Context) {
   fun currentUser(): CloudAuthUser? =
     runCatching { safeAuth()?.currentUser?.toCloudAuthUser() }.getOrNull()
 
-  private fun webClientId(): String =
-    runCatching {
-      val resId = appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
-      if (resId != 0) appContext.getString(resId) else ""
-    }.getOrDefault("")
+  private fun webClientIdResult(): Result<String> =
+    try {
+      val clientId = appContext.getString(R.string.default_web_client_id).trim()
+      if (clientId.isBlank()) {
+        Result.failure(
+          IllegalStateException("default_web_client_id in strings.xml is empty.")
+        )
+      } else {
+        Result.success(clientId)
+      }
+    } catch (t: Throwable) {
+      Result.failure(
+        IllegalStateException(
+          "Failed to read R.string.default_web_client_id: ${t::class.java.simpleName}: ${t.message}",
+          t,
+        )
+      )
+    }
 
   suspend fun attemptAutoSignIn(activityContext: Context): Result<CloudAuthUser?> {
     val auth = safeAuth() ?: return Result.success(null)
@@ -79,11 +95,8 @@ class GoogleAuthManager(private val appContext: Context) {
     if (existing != null) {
       return Result.success(existing.toCloudAuthUser())
     }
-    val clientId = webClientId()
-    if (clientId.isBlank()) {
-      return Result.success(null)
-    }
-    val credManager = safeCredentialManager() ?: return Result.success(null)
+    val clientId = webClientIdResult().getOrNull() ?: return Result.success(null)
+    val credManager = safeCredentialManagerResult().getOrNull() ?: return Result.success(null)
     return try {
       val googleIdOption =
         GetGoogleIdOption.Builder()
@@ -112,23 +125,17 @@ class GoogleAuthManager(private val appContext: Context) {
 
   suspend fun signInWithGoogle(activityContext: Context): Result<CloudAuthUser> {
     val auth =
-      safeAuth()
-        ?: return Result.failure(
-          IllegalStateException("Firebase Auth is unavailable on this device or offline.")
-        )
+      FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
+        return Result.failure(err)
+      }
     val credManager =
-      safeCredentialManager()
-        ?: return Result.failure(
-          IllegalStateException("Google Credential Manager is unavailable on this device.")
-        )
-    val clientId = webClientId()
-    if (clientId.isBlank()) {
-      return Result.failure(
-        IllegalStateException(
-          "Missing default_web_client_id from google-services.json. Rebuild after placing google-services.json."
-        )
-      )
-    }
+      safeCredentialManagerResult().getOrElse { err ->
+        return Result.failure(err)
+      }
+    val clientId =
+      webClientIdResult().getOrElse { err ->
+        return Result.failure(err)
+      }
     return try {
       val signInOption = GetSignInWithGoogleOption.Builder(clientId).build()
       val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
@@ -139,20 +146,14 @@ class GoogleAuthManager(private val appContext: Context) {
       throw e
     } catch (e: GetCredentialCancellationException) {
       Log.w("GoogleAuthManager", "Google Sign-In cancelled by user", e)
-      Result.failure(Exception("Google Sign-In was cancelled."))
-    } catch (e: NoCredentialException) {
-      Log.w("GoogleAuthManager", "No Google account available on device", e)
-      Result.failure(
-        Exception(
-          "No Google account credential available. Ensure a Google account is signed in on this device and the app SHA-1 is added in Firebase Console."
-        )
-      )
+      Result.failure(Exception("${e::class.java.simpleName}: ${e.message ?: "Sign-In cancelled"}", e))
     } catch (e: GetCredentialException) {
-      Log.e("GoogleAuthManager", "Credential Manager error: ${e.message}", e)
-      Result.failure(Exception(e.message ?: "Google Sign-In failed"))
+      Log.e("GoogleAuthManager", "Credential Manager error: ${e::class.java.simpleName}: ${e.message}", e)
+      Result.failure(Exception("${e::class.java.simpleName} (${e.type}): ${e.message ?: e.toString()}", e))
     } catch (t: Throwable) {
-      Log.e("GoogleAuthManager", "Firebase Google auth failed", t)
-      Result.failure(Exception(t.localizedMessage ?: "Google Sign-In failed"))
+      val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
+      Log.e("GoogleAuthManager", "Firebase Google auth failed: $detail", t)
+      Result.failure(Exception(detail, t))
     }
   }
 
@@ -160,7 +161,7 @@ class GoogleAuthManager(private val appContext: Context) {
     withContext(NonCancellable) {
       runCatching { beforeSignOutCleanup() }
       runCatching {
-        safeCredentialManager()?.clearCredentialState(ClearCredentialStateRequest())
+        safeCredentialManagerResult().getOrNull()?.clearCredentialState(ClearCredentialStateRequest())
       }.onFailure { err ->
         Log.w("GoogleAuthManager", "Failed to clear Credential Manager state", err)
       }

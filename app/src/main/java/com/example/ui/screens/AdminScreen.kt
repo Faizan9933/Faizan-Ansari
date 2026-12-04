@@ -154,6 +154,21 @@ fun AdminScreen(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val authError = cloudAccountState.authError
+            if (!authError.isNullOrBlank()) {
+              Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("google_auth_error_box"),
+              ) {
+                Text(
+                  text = authError,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+              }
+            }
             Button(
               onClick = onGoogleSignIn,
               enabled = !cloudAccountState.isAuthBusy,
