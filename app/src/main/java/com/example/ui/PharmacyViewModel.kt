@@ -13,6 +13,7 @@ import com.example.data.model.DosageForm
 import com.example.data.model.ExpiryStatus
 import com.example.data.model.InvoiceItem
 import com.example.data.model.StockStatus
+import com.example.data.model.StoreProfile
 import com.example.data.model.UserRole
 import com.example.data.model.expiryStatus
 import com.example.data.model.isSameDay
@@ -148,6 +149,24 @@ class PharmacyViewModel(
         CloudAccountUiState(user = user, syncState = sync, isAuthBusy = busy, authError = authErr)
       }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CloudAccountUiState())
+
+  val storeProfile: StateFlow<StoreProfile> =
+    repository.storeProfile
+      .catch { err ->
+        if (err is CancellationException) throw err
+        emit(StoreProfile())
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StoreProfile())
+
+  val showFirstSignInProfileSetup: StateFlow<Boolean> =
+    combine(
+        _authUser,
+        storeProfile,
+        syncManager?.profilePromptRequiredForUid ?: MutableStateFlow(null),
+      ) { user, profile, promptUid ->
+        user != null && promptUid == user.uid && !profile.isConfigured
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   private val _inventoryQuery = MutableStateFlow("")
   private val _inventoryFilter = MutableStateFlow(InventoryFilter.ALL)
@@ -362,6 +381,9 @@ class PharmacyViewModel(
               }
             } else {
               runCatching { syncManager?.stopSync() }
+              if (!_securityState.value.isLocked || _securityState.value.activeRole != null) {
+                lockApp("Sign in required to access FA Pharmax")
+              }
             }
           }
       }
@@ -385,7 +407,7 @@ class PharmacyViewModel(
     recordUserActivity()
     val auth = googleAuthManager
     if (auth == null) {
-      val msg = FirebaseSafeInitializer.lastErrorDetail ?: "GoogleAuthManager was not initialized."
+      val msg = FirebaseSafeInitializer.lastErrorDetail ?: "Firebase Auth was not initialized."
       _authError.value = msg
       emitMessage(msg)
       return
@@ -399,7 +421,7 @@ class PharmacyViewModel(
           .signInWithGoogle(activityContext)
           .onSuccess { user ->
             _authError.value = null
-            emitMessage("Signed in as ${user.email.ifBlank { user.displayName }} • Syncing cloud data")
+            emitMessage("Signed in as ${user.email.ifBlank { user.displayName }} • Real-time sync active")
           }
           .onFailure { err ->
             val exactMsg = err.message ?: "${err::class.java.simpleName}: ${err.toString()}"
@@ -418,11 +440,153 @@ class PharmacyViewModel(
     }
   }
 
+  fun signInWithEmail(email: String, password: String) {
+    recordUserActivity()
+    val auth = googleAuthManager
+    if (auth == null) {
+      val msg = FirebaseSafeInitializer.lastErrorDetail ?: "Firebase Auth was not initialized."
+      _authError.value = msg
+      emitMessage(msg)
+      return
+    }
+    if (_isAuthBusy.value) return
+    viewModelScope.launch {
+      _isAuthBusy.value = true
+      _authError.value = null
+      try {
+        auth
+          .signInWithEmail(email, password)
+          .onSuccess { user ->
+            _authError.value = null
+            emitMessage("Signed in as ${user.email} • Real-time sync active")
+          }
+          .onFailure { err ->
+            val exactMsg = err.message ?: "${err::class.java.simpleName}: ${err.toString()}"
+            _authError.value = exactMsg
+            emitMessage(exactMsg)
+          }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        val exactMsg = "${t::class.java.simpleName}: ${t.message ?: t.toString()}"
+        _authError.value = exactMsg
+        emitMessage(exactMsg)
+      } finally {
+        _isAuthBusy.value = false
+      }
+    }
+  }
+
+  fun signUpWithEmail(email: String, password: String) {
+    recordUserActivity()
+    val auth = googleAuthManager
+    if (auth == null) {
+      val msg = FirebaseSafeInitializer.lastErrorDetail ?: "Firebase Auth was not initialized."
+      _authError.value = msg
+      emitMessage(msg)
+      return
+    }
+    if (_isAuthBusy.value) return
+    viewModelScope.launch {
+      _isAuthBusy.value = true
+      _authError.value = null
+      try {
+        auth
+          .signUpWithEmail(email, password)
+          .onSuccess { user ->
+            _authError.value = null
+            emitMessage("Account created for ${user.email} • Enter your Medical Store Profile")
+          }
+          .onFailure { err ->
+            val exactMsg = err.message ?: "${err::class.java.simpleName}: ${err.toString()}"
+            _authError.value = exactMsg
+            emitMessage(exactMsg)
+          }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        val exactMsg = "${t::class.java.simpleName}: ${t.message ?: t.toString()}"
+        _authError.value = exactMsg
+        emitMessage(exactMsg)
+      } finally {
+        _isAuthBusy.value = false
+      }
+    }
+  }
+
+  fun sendPasswordReset(email: String) {
+    recordUserActivity()
+    val auth = googleAuthManager ?: return
+    if (_isAuthBusy.value) return
+    viewModelScope.launch {
+      _isAuthBusy.value = true
+      _authError.value = null
+      try {
+        auth
+          .sendPasswordReset(email)
+          .onSuccess {
+            emitMessage("Password reset email sent to ${email.trim()}")
+          }
+          .onFailure { err ->
+            val exactMsg = err.message ?: "${err::class.java.simpleName}: ${err.toString()}"
+            _authError.value = exactMsg
+            emitMessage(exactMsg)
+          }
+      } catch (e: CancellationException) {
+        throw e
+      } finally {
+        _isAuthBusy.value = false
+      }
+    }
+  }
+
+  fun clearAuthError() {
+    _authError.value = null
+  }
+
+  fun dismissStoreProfileSetup() {
+    syncManager?.dismissProfilePrompt()
+  }
+
+  fun saveStoreProfile(
+    storeName: String,
+    storeAddress: String,
+    phoneNumber: String,
+    dlNumber: String,
+    gstin: String,
+  ): Boolean {
+    recordUserActivity()
+    val role = _securityState.value.activeRole ?: UserRole.OWNER
+    if (role != UserRole.OWNER && storeProfile.value.isConfigured) {
+      emitMessage("Only Owner Mode can edit Store Profile")
+      return false
+    }
+    if (storeName.trim().isEmpty()) {
+      emitMessage("Please enter your Medical Store Name")
+      return false
+    }
+    val uid = _authUser.value?.uid
+    viewModelScope.launch {
+      repository.saveStoreProfile(
+        storeName = storeName,
+        storeAddress = storeAddress,
+        phoneNumber = phoneNumber,
+        dlNumber = dlNumber,
+        gstin = gstin,
+        role = role,
+        activeUid = uid,
+      )
+      syncManager?.dismissProfilePrompt()
+      emitMessage("Store profile saved: ${storeName.trim()}")
+    }
+    return true
+  }
+
   fun syncNow() {
     recordUserActivity()
     val sync = syncManager ?: return
     if (_authUser.value == null) {
-      emitMessage("Sign in with Google first to sync with Firestore")
+      emitMessage("Sign in first to sync with Firestore")
       return
     }
     viewModelScope.launch {
@@ -443,7 +607,8 @@ class PharmacyViewModel(
         auth.signOut {
           syncManager?.stopSync()
         }
-        emitMessage("Signed out of Google Cloud Sync. Offline Room data preserved.")
+        lockApp("Signed out. Sign in to access FA Pharmax.")
+        emitMessage("Signed out of Cloud Sync. Offline Room data preserved.")
       } finally {
         _isAuthBusy.value = false
       }
@@ -451,6 +616,7 @@ class PharmacyViewModel(
   }
 
   fun onPinDigitPressed(digit: Char) {
+    if (_authUser.value == null) return
     val current = _securityState.value
     if (!current.isLocked || current.enteredPin.length >= PinConfig.PIN_LENGTH) return
     val nextPin = current.enteredPin + digit
@@ -472,6 +638,7 @@ class PharmacyViewModel(
   }
 
   private fun verifyPin(pin: String) {
+    if (_authUser.value == null) return
     val config = _securityState.value.pinConfig
     when (pin) {
       config.ownerPin -> unlockAs(UserRole.OWNER)
@@ -482,10 +649,6 @@ class PharmacyViewModel(
         }
       }
     }
-  }
-
-  fun quickDemoUnlock(role: UserRole) {
-    unlockAs(role)
   }
 
   private fun unlockAs(role: UserRole) {

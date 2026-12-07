@@ -20,12 +20,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CurrencyRupee
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventBusy
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.MedicineEntity
 import com.example.data.model.ExpiryStatus
 import com.example.data.model.StockStatus
+import com.example.data.model.StoreProfile
 import com.example.data.model.UserRole
 import com.example.data.model.expiryStatus
 import com.example.data.model.formatInr
@@ -60,7 +63,9 @@ import com.example.ui.theme.JetBrainsMonoFamily
 @Composable
 fun DashboardScreen(
   dashboard: DashboardState,
+  storeProfile: StoreProfile,
   activeRole: UserRole,
+  onEditStoreProfileClick: () -> Unit,
   onQuickRestockClick: (MedicineEntity) -> Unit,
   onMrpExpiryBackClick: (MedicineEntity) -> Unit,
   onOpenPos: () -> Unit,
@@ -97,21 +102,56 @@ fun DashboardScreen(
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
+              verticalAlignment = Alignment.Top,
             ) {
-              Column(modifier = Modifier.weight(1f)) {
+              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                  text = "Faizan Medical Store",
+                  text = storeProfile.storeName.trim().ifBlank { "Set Up Your Medical Store" },
                   style = MaterialTheme.typography.titleLarge,
                   color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (storeProfile.isConfigured) {
+                  val subDetails = buildList {
+                    if (storeProfile.storeAddress.isNotBlank()) add(storeProfile.storeAddress.trim())
+                    if (storeProfile.phoneNumber.isNotBlank()) add("Ph: ${storeProfile.phoneNumber.trim()}")
+                    if (storeProfile.dlNumber.isNotBlank()) add("DL: ${storeProfile.dlNumber.trim()}")
+                    if (storeProfile.gstin.isNotBlank()) add("GSTIN: ${storeProfile.gstin.trim()}")
+                  }
+                  if (subDetails.isNotEmpty()) {
+                    Text(
+                      text = subDetails.joinToString(" • "),
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
                 Text(
                   text =
                     if (isOwner) "Owner Command Center • Full Financial & Stock Control"
                     else "Staff Counter Terminal • Stock Lookup & Billing",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
                 )
+              }
+
+              if (isOwner || !storeProfile.isConfigured) {
+                FilledTonalButton(
+                  onClick = onEditStoreProfileClick,
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("dash_store_profile_btn"),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                  Icon(
+                    imageVector = if (storeProfile.isConfigured) Icons.Filled.Edit else Icons.Filled.Storefront,
+                    contentDescription = "Store Profile",
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = if (storeProfile.isConfigured) "Store" else "Setup Store",
+                    style = MaterialTheme.typography.labelMedium,
+                  )
+                }
               }
             }
 

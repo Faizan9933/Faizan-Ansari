@@ -14,6 +14,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,7 @@ data class CloudAuthUser(
   val uid: String,
   val displayName: String,
   val email: String,
+  val providerLabel: String = "Email",
 )
 
 class GoogleAuthManager(private val appContext: Context) {
@@ -124,6 +126,80 @@ class GoogleAuthManager(private val appContext: Context) {
     }
   }
 
+  suspend fun signInWithEmail(email: String, password: String): Result<CloudAuthUser> {
+    val cleanEmail = email.trim()
+    if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+      return Result.failure(IllegalArgumentException("Enter a valid email address"))
+    }
+    if (password.length < 6) {
+      return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
+    }
+    val auth =
+      FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
+        return Result.failure(err)
+      }
+    return try {
+      val result = auth.signInWithEmailAndPassword(cleanEmail, password).await()
+      val user = result.user ?: throw IllegalStateException("Firebase user missing after sign-in")
+      Result.success(user.toCloudAuthUser())
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: FirebaseAuthException) {
+      Result.failure(Exception(formatFirebaseAuthError(e), e))
+    } catch (t: Throwable) {
+      val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
+      Result.failure(Exception(detail, t))
+    }
+  }
+
+  suspend fun signUpWithEmail(email: String, password: String): Result<CloudAuthUser> {
+    val cleanEmail = email.trim()
+    if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+      return Result.failure(IllegalArgumentException("Enter a valid email address"))
+    }
+    if (password.length < 6) {
+      return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
+    }
+    val auth =
+      FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
+        return Result.failure(err)
+      }
+    return try {
+      val result = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+      val user = result.user ?: throw IllegalStateException("Firebase user missing after account creation")
+      Result.success(user.toCloudAuthUser())
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: FirebaseAuthException) {
+      Result.failure(Exception(formatFirebaseAuthError(e), e))
+    } catch (t: Throwable) {
+      val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
+      Result.failure(Exception(detail, t))
+    }
+  }
+
+  suspend fun sendPasswordReset(email: String): Result<Unit> {
+    val cleanEmail = email.trim()
+    if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+      return Result.failure(IllegalArgumentException("Enter your email address first to reset password"))
+    }
+    val auth =
+      FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
+        return Result.failure(err)
+      }
+    return try {
+      auth.sendPasswordResetEmail(cleanEmail).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: FirebaseAuthException) {
+      Result.failure(Exception(formatFirebaseAuthError(e), e))
+    } catch (t: Throwable) {
+      val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
+      Result.failure(Exception(detail, t))
+    }
+  }
+
   suspend fun signInWithGoogle(activityContext: Context): Result<CloudAuthUser> {
     val auth =
       FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
@@ -138,19 +214,46 @@ class GoogleAuthManager(private val appContext: Context) {
         return Result.failure(err)
       }
     return try {
-      val signInOption = GetSignInWithGoogleOption.Builder(clientId).build()
-      val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-      val result = credManager.getCredential(activityContext, request)
-      val firebaseUser = exchangeGoogleCredential(auth, result.credential)
+      val credential =
+        try {
+          val signInOption = GetSignInWithGoogleOption.Builder(clientId).build()
+          val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+          credManager.getCredential(activityContext, request).credential
+        } catch (primaryErr: NoCredentialException) {
+          Log.w("GoogleAuthManager", "GetSignInWithGoogleOption found no credential; trying GetGoogleIdOption", primaryErr)
+          val fallbackOption =
+            GetGoogleIdOption.Builder()
+              .setFilterByAuthorizedAccounts(false)
+              .setServerClientId(clientId)
+              .build()
+          val fallbackRequest = GetCredentialRequest.Builder().addCredentialOption(fallbackOption).build()
+          credManager.getCredential(activityContext, fallbackRequest).credential
+        }
+      val firebaseUser = exchangeGoogleCredential(auth, credential)
       Result.success(firebaseUser.toCloudAuthUser())
     } catch (e: CancellationException) {
       throw e
     } catch (e: GetCredentialCancellationException) {
       Log.w("GoogleAuthManager", "Google Sign-In cancelled by user", e)
-      Result.failure(Exception("${e::class.java.simpleName}: ${e.message ?: "Sign-In cancelled"}", e))
+      Result.failure(Exception("Google Sign-In cancelled.", e))
+    } catch (e: NoCredentialException) {
+      Log.e("GoogleAuthManager", "NoCredentialException during Google Sign-In", e)
+      Result.failure(
+        Exception(
+          "No Google account available on this device or SHA-1 fingerprint not registered (${e.message ?: "NoCredentialException"}). Please use Email & Password Sign-In above.",
+          e,
+        )
+      )
     } catch (e: GetCredentialException) {
       Log.e("GoogleAuthManager", "Credential Manager error: ${e::class.java.simpleName}: ${e.message}", e)
-      Result.failure(Exception("${e::class.java.simpleName} (${e.type}): ${e.message ?: e.toString()}", e))
+      val raw = e.message ?: e.toString()
+      val hint =
+        if (raw.contains("10") || raw.contains("DEVELOPER_ERROR", ignoreCase = true) || raw.contains("reauth", ignoreCase = true)) {
+          " • Verify SHA-1 in Firebase Console or use Email & Password Sign-In."
+        } else {
+          ""
+        }
+      Result.failure(Exception("Google Sign-In failed (${e.type}): $raw$hint", e))
     } catch (t: Throwable) {
       val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
       Log.e("GoogleAuthManager", "Firebase Google auth failed: $detail", t)
@@ -185,10 +288,35 @@ class GoogleAuthManager(private val appContext: Context) {
     throw IllegalStateException("Unexpected credential type: ${credential.type}")
   }
 
-  private fun FirebaseUser.toCloudAuthUser(): CloudAuthUser =
-    CloudAuthUser(
+  private fun formatFirebaseAuthError(e: FirebaseAuthException): String {
+    return when (e.errorCode) {
+      "ERROR_OPERATION_NOT_ALLOWED" ->
+        "Email/Password sign-in is disabled in Firebase Console. Enable it under Authentication -> Sign-in method."
+      "ERROR_INVALID_CREDENTIAL",
+      "ERROR_WRONG_PASSWORD",
+      "ERROR_USER_NOT_FOUND" ->
+        "Incorrect email or password, or no account exists yet for this email. Switch to 'Create Account' above to register, or tap 'Forgot Password?'."
+      "ERROR_INVALID_EMAIL" ->
+        "Please enter a valid email address."
+      "ERROR_EMAIL_ALREADY_IN_USE" ->
+        "An account with this email already exists. Switch to 'Sign In' above."
+      "ERROR_WEAK_PASSWORD" ->
+        "Password is too weak. Please enter at least 6 characters."
+      "ERROR_NETWORK_REQUEST_FAILED" ->
+        "Network unavailable. Check your internet connection and try again."
+      "ERROR_TOO_MANY_REQUESTS" ->
+        "Too many failed sign-in attempts. Please wait a moment or tap 'Forgot Password?'."
+      else -> "${e.errorCode}: ${e.message ?: e.localizedMessage ?: "Authentication failed"}"
+    }
+  }
+
+  private fun FirebaseUser.toCloudAuthUser(): CloudAuthUser {
+    val isGoogle = providerData.any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
+    return CloudAuthUser(
       uid = uid,
       displayName = displayName?.takeIf { it.isNotBlank() } ?: (email ?: "Store Account"),
       email = email.orEmpty(),
+      providerLabel = if (isGoogle) "Google" else "Email",
     )
+  }
 }

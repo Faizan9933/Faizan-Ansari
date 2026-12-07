@@ -4,6 +4,7 @@ import com.example.data.local.SaleInvoiceEntity
 import com.example.data.local.SeedData
 import com.example.data.model.ExpiryStatus
 import com.example.data.model.InvoiceItem
+import com.example.data.model.StoreProfile
 import com.example.data.model.evaluateExpiryStatus
 import com.example.data.model.formatExpiryMmYyInput
 import com.example.data.model.formatInr
@@ -83,7 +84,15 @@ class PharmacyLogicTest {
   }
 
   @Test
-  fun whatsAppReceiptFormatsStoreAndTotals() {
+  fun whatsAppReceiptFormatsDynamicStoreProfileAndTotals() {
+    val profile = StoreProfile(
+      storeName = "CarePlus Medical Hall",
+      storeAddress = "12 MG Road, Lucknow",
+      phoneNumber = "+91 9876501234",
+      dlNumber = "UP-LKO-20B/441",
+      gstin = "09ABCDE1234F1Z2",
+      updatedAt = 1796297214000L,
+    )
     val invoice = SaleInvoiceEntity(
       id = 1L,
       invoiceNumber = "FMS-20261203-001",
@@ -109,8 +118,12 @@ class PharmacyLogicTest {
         lineTotal = 100.0,
       )
     )
-    val receipt = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items)
-    assertTrue(receipt.contains("FAIZAN MEDICAL STORE"))
+    val receipt = InvoiceShareAndPrint.formatWhatsAppReceipt(invoice, items, profile)
+    assertTrue(receipt.contains("CAREPLUS MEDICAL HALL"))
+    assertTrue(receipt.contains("12 MG Road, Lucknow"))
+    assertTrue(receipt.contains("Ph: +91 9876501234"))
+    assertTrue(receipt.contains("DL No: UP-LKO-20B/441"))
+    assertTrue(receipt.contains("GSTIN: 09ABCDE1234F1Z2"))
     assertTrue(receipt.contains("Dolo 650"))
     assertTrue(receipt.contains("Rahul Sharma"))
     assertTrue(formatInr(90.0).contains("90"))
@@ -142,6 +155,26 @@ class PharmacyLogicTest {
     assertTrue(!updateMap.containsKey("id"))
     assertTrue(!updateMap.containsKey("userId"))
     assertTrue(!updateMap.containsKey("createdAt"))
+  }
+
+  @Test
+  fun storeProfileFirestoreMapIncludesAllFieldsAndOmitsId() {
+    val profile = StoreProfile(
+      storeName = "MedLife Pharmacy",
+      storeAddress = "45 Station Road, Jaipur",
+      phoneNumber = "9829012345",
+      dlNumber = "RJ-20B/992",
+      gstin = "08AABCU9603R1ZM",
+      updatedAt = 1796297214000L,
+    )
+    val createMap = com.example.data.remote.FirestoreKeyUtils.run { profile.toFirestoreCreateMap("uid_99") }
+    assertTrue(!createMap.containsKey("id"))
+    assertEquals("uid_99", createMap["userId"])
+    assertEquals("MedLife Pharmacy", createMap["storeName"])
+    assertEquals("45 Station Road, Jaipur", createMap["storeAddress"])
+    assertEquals("9829012345", createMap["phoneNumber"])
+    assertEquals("RJ-20B/992", createMap["dlNumber"])
+    assertEquals("08AABCU9603R1ZM", createMap["gstin"])
   }
 
   @Test

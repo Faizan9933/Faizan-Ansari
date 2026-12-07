@@ -54,6 +54,7 @@ import com.example.data.local.MedicineEntity
 import com.example.data.local.SaleInvoiceEntity
 import com.example.data.model.DosageForm
 import com.example.data.model.InvoiceItem
+import com.example.data.model.StoreProfile
 import com.example.data.model.formatDateTime
 import com.example.data.model.formatExpiryMmYyInput
 import com.example.data.model.formatInr
@@ -613,6 +614,7 @@ fun MrpExpiryBackDialog(
 fun InvoicePreviewDialog(
   invoice: SaleInvoiceEntity,
   items: List<InvoiceItem>,
+  storeProfile: StoreProfile,
   onDismiss: () -> Unit,
   onPrint: () -> Unit,
   onCopyWhatsApp: () -> Unit,
@@ -621,13 +623,35 @@ fun InvoicePreviewDialog(
   AlertDialog(
     onDismissRequest = onDismiss,
     title = {
-      Column {
-        Text("Faizan Medical Store", style = MaterialTheme.typography.titleLarge)
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = storeProfile.storeName.trim().ifBlank { "FA Pharmax" },
+          style = MaterialTheme.typography.titleLarge,
+        )
+        if (storeProfile.storeAddress.isNotBlank()) {
+          Text(
+            text = storeProfile.storeAddress.trim(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        val regDetails = buildList {
+          if (storeProfile.phoneNumber.isNotBlank()) add("Ph: ${storeProfile.phoneNumber.trim()}")
+          if (storeProfile.dlNumber.isNotBlank()) add("DL: ${storeProfile.dlNumber.trim()}")
+          if (storeProfile.gstin.isNotBlank()) add("GSTIN: ${storeProfile.gstin.trim()}")
+        }
+        if (regDetails.isNotEmpty()) {
+          Text(
+            text = regDetails.joinToString(" • "),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
         Text(
           text = "${invoice.invoiceNumber} • ${formatDateTime(invoice.createdAt)}",
           style = MaterialTheme.typography.bodySmall,
           fontFamily = JetBrainsMonoFamily,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          color = MaterialTheme.colorScheme.primary,
         )
       }
     },
@@ -757,6 +781,139 @@ fun InvoicePreviewDialog(
         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
         Text("Back")
+      }
+    },
+  )
+}
+
+@Composable
+fun StoreProfileDialog(
+  initialProfile: StoreProfile,
+  isFirstTimeSetup: Boolean,
+  onDismiss: () -> Unit,
+  onSave: (storeName: String, storeAddress: String, phoneNumber: String, dlNumber: String, gstin: String) -> Boolean,
+) {
+  var storeName by remember(initialProfile) { mutableStateOf(initialProfile.storeName) }
+  var storeAddress by remember(initialProfile) { mutableStateOf(initialProfile.storeAddress) }
+  var phoneNumber by remember(initialProfile) { mutableStateOf(initialProfile.phoneNumber) }
+  var dlNumber by remember(initialProfile) { mutableStateOf(initialProfile.dlNumber) }
+  var gstin by remember(initialProfile) { mutableStateOf(initialProfile.gstin) }
+  var errorMsg by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = if (isFirstTimeSetup) "Set Up Your Medical Store" else "Edit Store Profile",
+          style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+          text = "Displayed on Dashboard and printed on all POS bills & PDF invoices.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        if (errorMsg != null) {
+          Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = errorMsg.orEmpty(),
+              color = MaterialTheme.colorScheme.onErrorContainer,
+              style = MaterialTheme.typography.labelMedium,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+        }
+
+        OutlinedTextField(
+          value = storeName,
+          onValueChange = {
+            storeName = it
+            errorMsg = null
+          },
+          label = { Text("Medical Store Name *") },
+          placeholder = { Text("e.g., CarePlus Medical & Pharmacy") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("dialog_store_name_input"),
+        )
+        OutlinedTextField(
+          value = storeAddress,
+          onValueChange = {
+            storeAddress = it
+            errorMsg = null
+          },
+          label = { Text("Store Address") },
+          placeholder = { Text("Shop No, Street, City, PIN") },
+          maxLines = 2,
+          modifier = Modifier.fillMaxWidth().testTag("dialog_store_address_input"),
+        )
+        OutlinedTextField(
+          value = phoneNumber,
+          onValueChange = {
+            phoneNumber = it
+            errorMsg = null
+          },
+          label = { Text("Phone Number") },
+          placeholder = { Text("+91 98XXXXXXXX") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("dialog_store_phone_input"),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = dlNumber,
+            onValueChange = {
+              dlNumber = it.uppercase()
+              errorMsg = null
+            },
+            label = { Text("Drug License (DL No.)") },
+            placeholder = { Text("DL-20B/21B") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("dialog_store_dl_input"),
+          )
+          OutlinedTextField(
+            value = gstin,
+            onValueChange = {
+              gstin = it.uppercase()
+              errorMsg = null
+            },
+            label = { Text("GSTIN") },
+            placeholder = { Text("27ABCDE1234F1Z5") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("dialog_store_gstin_input"),
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          if (storeName.trim().isEmpty()) {
+            errorMsg = "Please enter your Medical Store Name"
+          } else if (onSave(storeName, storeAddress, phoneNumber, dlNumber, gstin)) {
+            onDismiss()
+          }
+        },
+        modifier = Modifier.testTag("dialog_save_store_profile_btn"),
+      ) {
+        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Save Store Profile")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text(if (isFirstTimeSetup) "Later" else "Cancel")
       }
     },
   )

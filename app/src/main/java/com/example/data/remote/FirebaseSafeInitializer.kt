@@ -6,6 +6,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,6 +128,17 @@ object FirebaseSafeInitializer {
         } else {
           FirebaseFirestore.getInstance(app)
         }
+      runCatching {
+        val settings =
+          FirebaseFirestoreSettings.Builder()
+            .setLocalCacheSettings(
+              PersistentCacheSettings.newBuilder()
+                .setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                .build()
+            )
+            .build()
+        firestore.firestoreSettings = settings
+      }
       Result.success(firestore)
     } catch (t: Throwable) {
       val detail = formatThrowable(t)

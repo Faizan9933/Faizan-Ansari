@@ -58,6 +58,21 @@ data class InvoiceItem(
 )
 
 @JsonClass(generateAdapter = true)
+data class StoreProfile(
+  val storeName: String = "",
+  val storeAddress: String = "",
+  val phoneNumber: String = "",
+  val dlNumber: String = "",
+  val gstin: String = "",
+  val updatedAt: Long = 0L,
+) {
+  val isConfigured: Boolean
+    get() = storeName.isNotBlank()
+
+  fun displayStoreName(): String = storeName.trim().ifBlank { "My Medical Store" }
+}
+
+@JsonClass(generateAdapter = true)
 data class PharmacyBackupPayload(
   val version: Int = 1,
   val exportedAt: Long,
@@ -66,6 +81,7 @@ data class PharmacyBackupPayload(
   val medicines: List<MedicineEntity>,
   val invoices: List<SaleInvoiceEntity>,
   val auditLogs: List<AuditLogEntity>,
+  val storeProfile: StoreProfile? = null,
 )
 
 data class CartItem(

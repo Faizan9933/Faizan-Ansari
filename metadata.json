@@ -1,6 +1,6 @@
 {
-  "name": "Faizan Pharmacy",
-  "description": "Offline Pharmacy Inventory, POS Billing, RBAC Security & Audit Log System for Faizan Medical Store",
+  "name": "FA Pharmax",
+  "description": "Smart Pharmacy Management — Medicine Stock, Expiry, Inventory & Bills with Real-Time Cloud Sync",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

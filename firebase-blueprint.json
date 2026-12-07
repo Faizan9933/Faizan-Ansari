@@ -1,5 +1,32 @@
 {
   "entities": {
+    "StoreProfile": {
+      "title": "StoreProfile",
+      "description": "Per-user dynamic medical store profile displayed on Dashboard and printed on POS invoices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "storeName": { "type": "string", "description": "Medical store business name." },
+        "storeAddress": { "type": "string", "description": "Medical store street address." },
+        "phoneNumber": { "type": "string", "description": "Store contact phone number." },
+        "dlNumber": { "type": "string", "description": "Drug License (DL) number." },
+        "gstin": { "type": "string", "description": "GSTIN registration number." },
+        "updatedAtMillis": { "type": "integer", "description": "Client update timestamp in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "userId",
+        "storeName",
+        "storeAddress",
+        "phoneNumber",
+        "dlNumber",
+        "gstin",
+        "updatedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Medicine": {
       "title": "Medicine",
       "description": "Pharmacy inventory medicine item including storage rack location, batch, expiry, quantity, and MRP.",
@@ -70,6 +97,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/StoreProfile" },
+      "description": "User-scoped dynamic medical store profile."
+    },
     "/users/{userId}/medicines/{medicineId}": {
       "schema": { "$ref": "#/entities/Medicine" },
       "description": "User-scoped pharmacy medicine inventory synced with Room."

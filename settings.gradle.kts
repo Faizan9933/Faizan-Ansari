@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Faizan Pharmacy"
+rootProject.name = "FA Pharmax"
 
 include(":app")

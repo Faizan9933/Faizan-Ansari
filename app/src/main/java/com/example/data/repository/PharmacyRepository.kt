@@ -7,9 +7,11 @@ import com.example.data.local.PinConfig
 import com.example.data.local.PinPreferences
 import com.example.data.local.SaleInvoiceEntity
 import com.example.data.local.SeedData
+import com.example.data.local.StoreProfilePreferences
 import com.example.data.model.CartItem
 import com.example.data.model.InvoiceItem
 import com.example.data.model.PharmacyBackupPayload
+import com.example.data.model.StoreProfile
 import com.example.data.model.UserRole
 import com.example.data.model.formatInr
 import com.example.data.remote.FirestoreSyncManager
@@ -25,6 +27,7 @@ import kotlinx.coroutines.sync.withLock
 class PharmacyRepository(
   private val dao: PharmacyDao,
   private val pinPreferences: PinPreferences,
+  private val storeProfilePreferences: StoreProfilePreferences,
   private val syncManager: FirestoreSyncManager? = null,
 ) {
   private val seedMutex = Mutex()
@@ -37,6 +40,7 @@ class PharmacyRepository(
   val invoices: Flow<List<SaleInvoiceEntity>> = dao.observeInvoices()
   val auditLogs: Flow<List<AuditLogEntity>> = dao.observeAuditLogs()
   val pinConfig: Flow<PinConfig> = pinPreferences.pinConfig
+  val storeProfile: Flow<StoreProfile> = storeProfilePreferences.storeProfile
 
   fun serializeInvoiceItems(items: List<InvoiceItem>): String = invoiceItemsAdapter.toJson(items)
 
@@ -292,6 +296,38 @@ class PharmacyRepository(
     )
   }
 
+  suspend fun saveStoreProfile(
+    storeName: String,
+    storeAddress: String,
+    phoneNumber: String,
+    dlNumber: String,
+    gstin: String,
+    role: UserRole,
+    activeUid: String?,
+  ): StoreProfile {
+    val now = System.currentTimeMillis()
+    val profile =
+      StoreProfile(
+        storeName = storeName.trim(),
+        storeAddress = storeAddress.trim(),
+        phoneNumber = phoneNumber.trim(),
+        dlNumber = dlNumber.trim(),
+        gstin = gstin.trim(),
+        updatedAt = now,
+      )
+    storeProfilePreferences.saveStoreProfile(profile, syncedUid = activeUid)
+    dao.insertAuditLog(
+      AuditLogEntity(
+        actionType = "STORE_PROFILE_UPDATED",
+        description = "Updated store profile: ${profile.storeName}",
+        role = role.badgeLabel,
+        timestamp = now,
+      )
+    )
+    syncManager?.pushStoreProfile(profile)
+    return profile
+  }
+
   suspend fun exportCsvContent(role: UserRole): String {
     val list = dao.getAllMedicinesOnce()
     val sb = StringBuilder()
@@ -369,6 +405,7 @@ class PharmacyRepository(
   suspend fun exportJsonBackup(role: UserRole): String {
     val now = System.currentTimeMillis()
     val pins = pinPreferences.getPinConfigOnce()
+    val profile = storeProfilePreferences.getStoreProfileOnce()
     val payload =
       PharmacyBackupPayload(
         version = 1,
@@ -378,6 +415,7 @@ class PharmacyRepository(
         medicines = dao.getAllMedicinesOnce(),
         invoices = dao.getAllInvoicesOnce(),
         auditLogs = dao.getAllAuditLogsOnce(),
+        storeProfile = profile.takeIf { it.isConfigured },
       )
     dao.insertAuditLog(
       AuditLogEntity(
@@ -421,7 +459,14 @@ class PharmacyRepository(
       restoreAudit = restoreAudit,
     )
     pinPreferences.updatePins(ownerPin, staffPin)
+    val restoredProfile = payload.storeProfile?.takeIf { it.isConfigured }?.copy(updatedAt = now)
+    if (restoredProfile != null) {
+      storeProfilePreferences.saveStoreProfile(restoredProfile)
+    }
     syncManager?.let { sync ->
+      if (restoredProfile != null) {
+        sync.pushStoreProfile(restoredProfile)
+      }
       sync.pushMedicinesBatch(stampedMeds)
       for (invoice in payload.invoices) {
         sync.pushBill(invoice, parseInvoiceItems(invoice.itemsJson))

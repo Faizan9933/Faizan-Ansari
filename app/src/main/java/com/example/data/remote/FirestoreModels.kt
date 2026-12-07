@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.example.data.local.MedicineEntity
 import com.example.data.local.SaleInvoiceEntity
 import com.example.data.model.InvoiceItem
+import com.example.data.model.StoreProfile
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.FieldValue
@@ -11,6 +12,21 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.util.Locale
 import kotlin.math.abs
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreStoreProfile(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val storeName: String = "",
+  val storeAddress: String = "",
+  val phoneNumber: String = "",
+  val dlNumber: String = "",
+  val gstin: String = "",
+  val updatedAtMillis: Long = 0L,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -50,6 +66,8 @@ data class FirestoreBill(
 )
 
 object FirestoreKeyUtils {
+  const val STORE_PROFILE_DOC_ID = "store"
+
   fun medicineDocId(brandName: String): String {
     val slug =
       brandName
@@ -71,33 +89,74 @@ object FirestoreKeyUtils {
     return slug.ifEmpty { "bill_${System.currentTimeMillis()}" }
   }
 
+  fun StoreProfile.toFirestoreCreateMap(uid: String): Map<String, Any> =
+    mapOf(
+      "userId" to uid,
+      "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
+      "storeAddress" to storeAddress.trim().take(300),
+      "phoneNumber" to phoneNumber.trim().take(40),
+      "dlNumber" to dlNumber.trim().take(80),
+      "gstin" to gstin.trim().take(40),
+      "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
+      "createdAt" to FieldValue.serverTimestamp(),
+      "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+  fun StoreProfile.toFirestoreUpdateMap(): Map<String, Any> =
+    mapOf(
+      "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
+      "storeAddress" to storeAddress.trim().take(300),
+      "phoneNumber" to phoneNumber.trim().take(40),
+      "dlNumber" to dlNumber.trim().take(80),
+      "gstin" to gstin.trim().take(40),
+      "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
+      "updatedAt" to FieldValue.serverTimestamp(),
+    )
+
+  fun FirestoreStoreProfile.toLocalProfile(): StoreProfile =
+    StoreProfile(
+      storeName = storeName.trim(),
+      storeAddress = storeAddress.trim(),
+      phoneNumber = phoneNumber.trim(),
+      dlNumber = dlNumber.trim(),
+      gstin = gstin.trim(),
+      updatedAt = updatedAtMillis.takeIf { it > 0L } ?: (updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
+    )
+
+  fun hasProfileContentChanged(local: StoreProfile, cloud: StoreProfile): Boolean =
+    local.storeName.trim() != cloud.storeName.trim() ||
+      local.storeAddress.trim() != cloud.storeAddress.trim() ||
+      local.phoneNumber.trim() != cloud.phoneNumber.trim() ||
+      local.dlNumber.trim() != cloud.dlNumber.trim() ||
+      local.gstin.trim() != cloud.gstin.trim()
+
   fun MedicineEntity.toFirestoreCreateMap(uid: String): Map<String, Any> =
     mapOf(
       "userId" to uid,
-      "brandName" to brandName.trim().take(120),
+      "brandName" to brandName.trim().take(120).ifBlank { "Medicine" },
       "saltComposition" to saltComposition.trim().take(240),
-      "dosageForm" to dosageForm.trim().take(40),
+      "dosageForm" to dosageForm.trim().take(40).ifBlank { "Tablet" },
       "rackLocation" to rackLocation.trim().take(40),
       "batchNo" to batchNo.trim().take(40),
       "packQuantity" to packQuantity.coerceAtLeast(0).toLong(),
       "expiryMonthYear" to expiryMonthYear.trim().take(16),
       "mrp" to mrp.coerceAtLeast(0.0),
-      "updatedAtMillis" to updatedAt,
+      "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
       "createdAt" to FieldValue.serverTimestamp(),
       "updatedAt" to FieldValue.serverTimestamp(),
     )
 
   fun MedicineEntity.toFirestoreUpdateMap(): Map<String, Any> =
     mapOf(
-      "brandName" to brandName.trim().take(120),
+      "brandName" to brandName.trim().take(120).ifBlank { "Medicine" },
       "saltComposition" to saltComposition.trim().take(240),
-      "dosageForm" to dosageForm.trim().take(40),
+      "dosageForm" to dosageForm.trim().take(40).ifBlank { "Tablet" },
       "rackLocation" to rackLocation.trim().take(40),
       "batchNo" to batchNo.trim().take(40),
       "packQuantity" to packQuantity.coerceAtLeast(0).toLong(),
       "expiryMonthYear" to expiryMonthYear.trim().take(16),
       "mrp" to mrp.coerceAtLeast(0.0),
-      "updatedAtMillis" to updatedAt,
+      "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
       "updatedAt" to FieldValue.serverTimestamp(),
     )
 
@@ -144,16 +203,16 @@ object FirestoreKeyUtils {
       }
     return mapOf(
       "userId" to uid,
-      "invoiceNumber" to invoiceNumber.trim().take(60),
+      "invoiceNumber" to invoiceNumber.trim().take(60).ifBlank { "INV-${System.currentTimeMillis()}" },
       "customerName" to customerName.trim().take(120),
       "customerMobile" to customerMobile.trim().take(24),
       "items" to itemMaps,
-      "subtotal" to subtotal,
-      "discountPercent" to discountPercent,
-      "discountAmount" to discountAmount,
-      "grandTotal" to grandTotal,
-      "createdByRole" to createdByRole.trim().take(20),
-      "createdAtMillis" to createdAt,
+      "subtotal" to subtotal.coerceAtLeast(0.0),
+      "discountPercent" to discountPercent.coerceIn(0.0, 100.0),
+      "discountAmount" to discountAmount.coerceAtLeast(0.0),
+      "grandTotal" to grandTotal.coerceAtLeast(0.0),
+      "createdByRole" to createdByRole.trim().take(20).ifBlank { "STAFF" },
+      "createdAtMillis" to createdAt.coerceAtLeast(0L),
       "createdAt" to FieldValue.serverTimestamp(),
       "updatedAt" to FieldValue.serverTimestamp(),
     )
