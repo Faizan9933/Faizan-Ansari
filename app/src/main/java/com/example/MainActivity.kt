@@ -766,14 +766,14 @@ private fun FaPharmaxTopBar(
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (showBack) {
           IconButton(
             onClick = onBackClick,
-            modifier = Modifier.minimumInteractiveComponentSize().testTag("top_back_button"),
+            modifier = Modifier.size(40.dp).minimumInteractiveComponentSize().testTag("top_back_button"),
           ) {
             Icon(
               imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -782,53 +782,52 @@ private fun FaPharmaxTopBar(
           }
         }
 
+        Surface(
+          modifier = Modifier.widthIn(min = 68.dp, max = 96.dp),
+          shape = RoundedCornerShape(8.dp),
+          color = Color.White,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        ) {
+          Image(
+            painter = painterResource(id = R.drawable.fa_pharmax_logo),
+            contentDescription = "FA Pharmax logo",
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp).height(28.dp),
+            contentScale = ContentScale.Fit,
+          )
+        }
+
         Column(
           modifier = Modifier.weight(1f),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
+          verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-          Surface(
-            modifier = Modifier.widthIn(max = 172.dp),
-            shape = RoundedCornerShape(10.dp),
-            color = Color.White,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-          ) {
-            Image(
-              painter = painterResource(id = R.drawable.fa_pharmax_logo),
-              contentDescription = "FA Pharmax logo",
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).height(32.dp),
-              contentScale = ContentScale.Fit,
-            )
-          }
-          Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-              text = "FA Pharmax",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text = "Smart Pharmacy Management",
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.primary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text = "Medicine Stock • Expiry • Inventory & Bills",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
+          Text(
+            text = "FA Pharmax",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "Smart Pharmacy Management",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "Medicine Stock • Expiry • Inventory & Bills",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
 
         Column(
           horizontalAlignment = Alignment.End,
-          verticalArrangement = Arrangement.spacedBy(4.dp),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           FilledTonalButton(
             onClick = onLockClick,

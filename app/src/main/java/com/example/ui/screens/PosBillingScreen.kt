@@ -1,10 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,16 +17,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -33,14 +40,19 @@ import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
@@ -49,10 +61,12 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -76,7 +90,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val POS_PAGE_SIZE = 30
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PosBillingScreen(
   state: PosState,
@@ -101,22 +115,37 @@ fun PosBillingScreen(
       Tab(
         selected = selectedSubTab == 0,
         onClick = { selectedSubTab = 0 },
-        text = { Text("New Bill ($cartTotalQty)") },
-        icon = { Icon(Icons.Filled.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp)) },
-        modifier = Modifier.testTag("pos_tab_new_bill"),
+        modifier = Modifier.height(44.dp).testTag("pos_tab_new_bill"),
+        content = {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Filled.PointOfSale, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text("New Bill ($cartTotalQty)", style = MaterialTheme.typography.labelLarge)
+          }
+        },
       )
       Tab(
         selected = selectedSubTab == 1,
         onClick = { selectedSubTab = 1 },
-        text = { Text("Sales History (${state.invoices.size})") },
-        icon = { Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(18.dp)) },
-        modifier = Modifier.testTag("pos_tab_history"),
+        modifier = Modifier.height(44.dp).testTag("pos_tab_history"),
+        content = {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text("Sales (${state.invoices.size})", style = MaterialTheme.typography.labelLarge)
+          }
+        },
       )
     }
 
     if (selectedSubTab == 0) {
       NewBillContent(
         state = state,
+        cartTotalQty = cartTotalQty,
         onSearchChange = onSearchChange,
         onDosageFormSelect = onDosageFormSelect,
         onCustomerNameChange = onCustomerNameChange,
@@ -138,9 +167,11 @@ fun PosBillingScreen(
   }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewBillContent(
   state: PosState,
+  cartTotalQty: Int,
   onSearchChange: (String) -> Unit,
   onDosageFormSelect: (DosageForm?) -> Unit,
   onCustomerNameChange: (String) -> Unit,
@@ -175,53 +206,74 @@ private fun NewBillContent(
         snapshotFlow { pickerListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
           .distinctUntilChanged()
           .collect { lastVisible ->
-            if (lastVisible >= pagedResults.size - 4 && visibleLimit < state.searchResults.size) {
+            if (lastVisible >= pagedResults.size - 3 && visibleLimit < state.searchResults.size) {
               visibleLimit = (visibleLimit + POS_PAGE_SIZE).coerceAtMost(state.searchResults.size)
             }
           }
       }
 
       Row(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        // Left: Search & Pick Medicines
-        LazyColumn(
-          state = pickerListState,
-          modifier = Modifier.weight(1.15f),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Left: Pinned Search + full-height scrolling picker list
+        Column(
+          modifier = Modifier.weight(1.15f).fillMaxSize(),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          item(key = "pos_wide_search_header", contentType = "pos_search_header") {
-            SearchMedicineCard(
-              query = state.searchQuery,
-              selectedForm = state.selectedDosageForm,
-              matchingCount = state.searchResults.size,
-              showingCount = pagedResults.size,
-              onSearchChange = onSearchChange,
-              onDosageFormSelect = onDosageFormSelect,
-            )
-          }
-          items(
-            items = pagedResults,
-            key = { it.entity.id },
-            contentType = { "pos_medicine_row" },
-          ) { indexed ->
-            PosMedicinePickerRow(
-              item = indexed,
-              inCartQty = cartMap[indexed.entity.id] ?: 0,
-              onAddToCart = onAddToCart,
-              onUpdateCartQuantity = onUpdateCartQuantity,
-            )
-          }
-          if (pagedResults.size < state.searchResults.size) {
-            item(key = "pos_wide_load_more", contentType = "load_more_footer") {
-              PosLoadMoreFooter(
-                shown = pagedResults.size,
-                total = state.searchResults.size,
-                onLoadMore = {
-                  visibleLimit = (visibleLimit + POS_PAGE_SIZE).coerceAtMost(state.searchResults.size)
-                },
+          OutlinedTextField(
+            value = state.searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Search medicine, salt, rack, tab, syrup...") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search POS") },
+            trailingIcon = {
+              if (state.searchQuery.isNotEmpty()) {
+                IconButton(onClick = { onSearchChange("") }) {
+                  Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                }
+              }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().testTag("pos_search_input"),
+          )
+
+          LazyColumn(
+            state = pickerListState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            item(key = "pos_wide_filters", contentType = "pos_filters") {
+              PosDosageFilterBar(
+                selectedForm = state.selectedDosageForm,
+                showingCount = pagedResults.size,
+                matchingCount = state.searchResults.size,
+                onDosageFormSelect = onDosageFormSelect,
               )
+            }
+            items(
+              items = pagedResults,
+              key = { it.entity.id },
+              contentType = { "pos_medicine_row" },
+            ) { indexed ->
+              PosMedicinePickerRow(
+                item = indexed,
+                inCartQty = cartMap[indexed.entity.id] ?: 0,
+                onAddToCart = onAddToCart,
+                onUpdateCartQuantity = onUpdateCartQuantity,
+              )
+            }
+            if (pagedResults.size < state.searchResults.size) {
+              item(key = "pos_wide_load_more", contentType = "load_more_footer") {
+                PosLoadMoreFooter(
+                  shown = pagedResults.size,
+                  total = state.searchResults.size,
+                  onLoadMore = {
+                    visibleLimit = (visibleLimit + POS_PAGE_SIZE).coerceAtMost(state.searchResults.size)
+                  },
+                )
+              }
             }
           }
         }
@@ -251,7 +303,12 @@ private fun NewBillContent(
         }
       }
     } else {
+      // Compact phone layout: pinned search bar ONLY at top, full-height LazyColumn (~80% height),
+      // docked non-overlapping Cart Checkout bar at bottom, and modal sheet for editing Cart/Customer/Discount.
       val compactListState = rememberLazyListState()
+      var showFilters by rememberSaveable { mutableStateOf(false) }
+      var showCartSheet by rememberSaveable { mutableStateOf(false) }
+
       LaunchedEffect(state.filterSignature) {
         if (compactListState.firstVisibleItemIndex > 0) {
           compactListState.scrollToItem(0)
@@ -262,71 +319,314 @@ private fun NewBillContent(
         snapshotFlow { compactListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
           .distinctUntilChanged()
           .collect { lastVisible ->
-            // 3 header items precede searchResults in compact mode
-            if (lastVisible >= (3 + pagedResults.size - 5) && visibleLimit < state.searchResults.size) {
+            if (lastVisible >= pagedResults.size - 3 && visibleLimit < state.searchResults.size) {
               visibleLimit = (visibleLimit + POS_PAGE_SIZE).coerceAtMost(state.searchResults.size)
             }
           }
       }
 
-      LazyColumn(
-        state = compactListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        item(key = "pos_compact_customer") {
-          CustomerInfoCard(
-            customerName = state.customerName,
-            customerMobile = state.customerMobile,
-            onCustomerNameChange = onCustomerNameChange,
-            onCustomerMobileChange = onCustomerMobileChange,
-          )
-        }
-        item(key = "pos_compact_cart") {
-          CartSummaryCard(
-            state = state,
-            onUpdateCartQuantity = onUpdateCartQuantity,
-            onDiscountChange = onDiscountChange,
-            onClearCart = onClearCart,
-            onGenerateBill = onGenerateBill,
-          )
-        }
-        item(key = "pos_compact_search_header", contentType = "pos_search_header") {
-          SearchMedicineCard(
-            query = state.searchQuery,
-            selectedForm = state.selectedDosageForm,
-            matchingCount = state.searchResults.size,
-            showingCount = pagedResults.size,
-            onSearchChange = onSearchChange,
-            onDosageFormSelect = onDosageFormSelect,
-          )
-        }
-        items(
-          items = pagedResults,
-          key = { "pos_${it.entity.id}" },
-          contentType = { "pos_medicine_row" },
-        ) { indexed ->
-          PosMedicinePickerRow(
-            item = indexed,
-            inCartQty = cartMap[indexed.entity.id] ?: 0,
-            onAddToCart = onAddToCart,
-            onUpdateCartQuantity = onUpdateCartQuantity,
-          )
-        }
-        if (pagedResults.size < state.searchResults.size) {
-          item(key = "pos_compact_load_more", contentType = "load_more_footer") {
-            PosLoadMoreFooter(
-              shown = pagedResults.size,
-              total = state.searchResults.size,
-              onLoadMore = {
-                visibleLimit = (visibleLimit + POS_PAGE_SIZE).coerceAtMost(state.searchResults.size)
+      Column(modifier = Modifier.fillMaxSize()) {
+        // Pinned compact search + Filter toggle + Customer/Cart button
+        Surface(
+          color = MaterialTheme.colorScheme.surface,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedTextField(
+              value = state.searchQuery,
+              onValueChange = onSearchChange,
+              placeholder = {
+                Text(
+                  "Search medicine, salt, rack, tab, syrup...",
+                  style = MaterialTheme.typography.bodySmall,
+                  maxLines = 1,
+                )
               },
+              leadingIcon = {
+                Icon(Icons.Filled.Search, contentDescription = "Search POS", modifier = Modifier.size(18.dp))
+              },
+              trailingIcon = {
+                if (state.searchQuery.isNotEmpty()) {
+                  IconButton(onClick = { onSearchChange("") }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Clear, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                  }
+                }
+              },
+              singleLine = true,
+              textStyle = MaterialTheme.typography.bodyMedium,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.weight(1f).testTag("pos_search_input"),
+            )
+
+            FilledTonalIconButton(
+              onClick = { showFilters = !showFilters },
+              colors =
+                IconButtonDefaults.filledTonalIconButtonColors(
+                  containerColor =
+                    if (showFilters || state.selectedDosageForm != null) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceVariant,
+                  contentColor =
+                    if (showFilters || state.selectedDosageForm != null) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+              modifier = Modifier.size(48.dp).testTag("pos_filter_toggle_btn"),
+            ) {
+              Icon(
+                Icons.Filled.FilterList,
+                contentDescription = if (showFilters) "Hide Form Filters" else "Show Form Filters",
+                modifier = Modifier.size(20.dp),
+              )
+            }
+
+            OutlinedButton(
+              onClick = { showCartSheet = true },
+              modifier = Modifier.height(48.dp).minimumInteractiveComponentSize().testTag("pos_open_cart_btn"),
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp),
+            ) {
+              Icon(Icons.Filled.ShoppingCart, contentDescription = "Bill Cart & Customer", modifier = Modifier.size(18.dp))
+              if (cartTotalQty > 0) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(cartTotalQty.toString(), style = MaterialTheme.typography.labelLarge)
+              }
+            }
+          }
+        }
+
+        // Full-height scrolling Medicine Picker (filters scroll smoothly at top of LazyColumn)
+        LazyColumn(
+          state = compactListState,
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+          contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          item(key = "pos_compact_filters", contentType = "pos_filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                val formSuffix = state.selectedDosageForm?.let { " • ${it.label}" }.orEmpty()
+                Text(
+                  text = "Showing ${pagedResults.size} of ${state.searchResults.size} medicines$formSuffix",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                  selected = showFilters || state.selectedDosageForm != null,
+                  onClick = { showFilters = !showFilters },
+                  label = {
+                    Text(
+                      if (showFilters) "Hide Forms" else "Forms",
+                      style = MaterialTheme.typography.labelSmall,
+                    )
+                  },
+                  trailingIcon = {
+                    Icon(
+                      imageVector = if (showFilters) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  },
+                  modifier = Modifier.height(32.dp),
+                )
+              }
+
+              AnimatedVisibility(visible = showFilters) {
+                PosDosageChipRow(
+                  selectedForm = state.selectedDosageForm,
+                  onDosageFormSelect = onDosageFormSelect,
+                )
+              }
+            }
+          }
+
+          items(
+            items = pagedResults,
+            key = { "pos_${it.entity.id}" },
+            contentType = { "pos_medicine_row" },
+          ) { indexed ->
+            PosMedicinePickerRow(
+              item = indexed,
+              inCartQty = cartMap[indexed.entity.id] ?: 0,
+              onAddToCart = onAddToCart,
+              onUpdateCartQuantity = onUpdateCartQuantity,
+            )
+          }
+
+          if (pagedResults.size < state.searchResults.size) {
+            item(key = "pos_compact_load_more", contentType = "load_more_footer") {
+              PosLoadMoreFooter(
+                shown = pagedResults.size,
+                total = state.searchResults.size,
+                onLoadMore = {
+                  visibleLimit = (visibleLimit + POS_PAGE_SIZE).coerceAtMost(state.searchResults.size)
+                },
+              )
+            }
+          }
+        }
+
+        // Docked bottom checkout bar (sits below LazyColumn so it never overlaps cards)
+        if (state.cartItems.isNotEmpty()) {
+          Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                  text = "$cartTotalQty item(s) • ${formatInr(state.grandTotal)}",
+                  fontFamily = JetBrainsMonoFamily,
+                  fontWeight = FontWeight.Bold,
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                val customerSummary =
+                  state.customerName.trim().ifBlank { "Walk-in Customer" } +
+                    if (state.discountPercent > 0.0) " • -${state.discountPercent}%" else ""
+                Text(
+                  text = "$customerSummary • Tap Cart to edit",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                )
+              }
+
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                OutlinedButton(
+                  onClick = { showCartSheet = true },
+                  modifier = Modifier.minimumInteractiveComponentSize(),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                  Text("Cart", style = MaterialTheme.typography.labelMedium)
+                }
+
+                Button(
+                  onClick = onGenerateBill,
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("generate_bill_button"),
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                  Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Bill Now", style = MaterialTheme.typography.labelLarge)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (showCartSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+          onDismissRequest = { showCartSheet = false },
+          sheetState = sheetState,
+        ) {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            CustomerInfoCard(
+              customerName = state.customerName,
+              customerMobile = state.customerMobile,
+              onCustomerNameChange = onCustomerNameChange,
+              onCustomerMobileChange = onCustomerMobileChange,
+            )
+            CartSummaryCard(
+              state = state,
+              onUpdateCartQuantity = onUpdateCartQuantity,
+              onDiscountChange = onDiscountChange,
+              onClearCart = onClearCart,
+              onGenerateBill = {
+                showCartSheet = false
+                onGenerateBill()
+              },
+              generateButtonTag = "sheet_generate_bill_button",
             )
           }
         }
-        item(key = "pos_bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
       }
+    }
+  }
+}
+
+@Composable
+private fun PosDosageFilterBar(
+  selectedForm: DosageForm?,
+  showingCount: Int,
+  matchingCount: Int,
+  onDosageFormSelect: (DosageForm?) -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    PosDosageChipRow(selectedForm = selectedForm, onDosageFormSelect = onDosageFormSelect)
+    Text(
+      text = "Showing $showingCount of $matchingCount medicines",
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@Composable
+private fun PosDosageChipRow(
+  selectedForm: DosageForm?,
+  onDosageFormSelect: (DosageForm?) -> Unit,
+) {
+  val quickForms =
+    remember {
+      listOf(
+        DosageForm.TABLET,
+        DosageForm.CAPSULE,
+        DosageForm.SYRUP,
+        DosageForm.INJECTION,
+        DosageForm.CREAM,
+        DosageForm.DROPS,
+        DosageForm.SACHET,
+      )
+    }
+
+  LazyRow(
+    modifier = Modifier.fillMaxWidth().height(32.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    item(key = "pos_form_all") {
+      FilterChip(
+        selected = selectedForm == null,
+        onClick = { onDosageFormSelect(null) },
+        label = { Text("All Forms", style = MaterialTheme.typography.labelSmall) },
+        modifier = Modifier.height(32.dp),
+      )
+    }
+    items(quickForms, key = { "pos_form_${it.name}" }) { form ->
+      FilterChip(
+        selected = selectedForm == form,
+        onClick = { onDosageFormSelect(form) },
+        label = { Text(form.label, style = MaterialTheme.typography.labelSmall) },
+        modifier = Modifier.height(32.dp),
+      )
     }
   }
 }
@@ -403,6 +703,7 @@ private fun CartSummaryCard(
   onDiscountChange: (String) -> Unit,
   onClearCart: () -> Unit,
   onGenerateBill: () -> Unit,
+  generateButtonTag: String = "generate_bill_button",
 ) {
   Card(
     shape = MaterialTheme.shapes.medium,
@@ -431,7 +732,7 @@ private fun CartSummaryCard(
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            text = "Search and tap + Add on medicines below to build the bill.",
+            text = "Search and tap + Add on medicines to build the bill.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(12.dp),
@@ -488,7 +789,7 @@ private fun CartSummaryCard(
 
         Button(
           onClick = onGenerateBill,
-          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("generate_bill_button"),
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag(generateButtonTag),
           shape = RoundedCornerShape(12.dp),
           contentPadding = PaddingValues(vertical = 14.dp),
         ) {
@@ -564,65 +865,7 @@ private fun CartItemRow(
   }
 }
 
-@Composable
-private fun SearchMedicineCard(
-  query: String,
-  selectedForm: DosageForm?,
-  matchingCount: Int,
-  showingCount: Int,
-  onSearchChange: (String) -> Unit,
-  onDosageFormSelect: (DosageForm?) -> Unit,
-) {
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    OutlinedTextField(
-      value = query,
-      onValueChange = onSearchChange,
-      placeholder = { Text("Search medicine, salt, rack, tabs, syrup, inj...") },
-      leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search POS") },
-      trailingIcon = {
-        if (query.isNotEmpty()) {
-          IconButton(onClick = { onSearchChange("") }) {
-            Icon(Icons.Filled.Clear, contentDescription = "Clear")
-          }
-        }
-      },
-      singleLine = true,
-      shape = RoundedCornerShape(14.dp),
-      modifier = Modifier.fillMaxWidth().testTag("pos_search_input"),
-    )
-
-    Row(
-      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      FilterChip(
-        selected = selectedForm == null,
-        onClick = { onDosageFormSelect(null) },
-        label = { Text("All") },
-      )
-      listOf(
-        DosageForm.TABLET,
-        DosageForm.CAPSULE,
-        DosageForm.SYRUP,
-        DosageForm.INJECTION,
-        DosageForm.SACHET,
-      ).forEach { form ->
-        FilterChip(
-          selected = selectedForm == form,
-          onClick = { onDosageFormSelect(form) },
-          label = { Text(form.label + "s") },
-        )
-      }
-    }
-
-    Text(
-      text = "Showing $showingCount of $matchingCount medicines",
-      style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-  }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PosMedicinePickerRow(
   item: IndexedMedicine,
@@ -642,12 +885,23 @@ private fun PosMedicinePickerRow(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(medicine.brandName, style = MaterialTheme.typography.titleSmall)
+      Column(
+        modifier = Modifier.weight(1f).padding(end = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          Text(
+            text = medicine.brandName,
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.align(Alignment.CenterVertically),
+          )
           Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
             shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.align(Alignment.CenterVertically),
           ) {
             Text(
               text = medicine.dosageForm,
@@ -658,13 +912,19 @@ private fun PosMedicinePickerRow(
           }
         }
         Text(
-          text = "${medicine.rackLocation} • Exp ${medicine.expiryMonthYear} • Stock: ${medicine.packQuantity}",
+          text = medicine.saltComposition,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+        )
+        Text(
+          text = "${medicine.rackLocation} • Batch ${medicine.batchNo} • Exp ${medicine.expiryMonthYear} • Stock: ${medicine.packQuantity}",
           fontFamily = JetBrainsMonoFamily,
           style = MaterialTheme.typography.labelSmall,
           color = if (outOfStock) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-          text = item.mrpFormatted,
+          text = "${item.mrpFormatted} • GST ${medicine.gstPercent}%",
           fontFamily = JetBrainsMonoFamily,
           fontWeight = FontWeight.Bold,
           style = MaterialTheme.typography.bodyMedium,
@@ -760,7 +1020,7 @@ private fun SalesHistoryContent(
     LazyColumn(
       state = historyListState,
       modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(16.dp),
+      contentPadding = PaddingValues(12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       items(
