@@ -77,7 +77,7 @@ data class StoreProfile(
   val isConfigured: Boolean
     get() = storeName.isNotBlank()
 
-  fun displayStoreName(): String = storeName.trim().ifBlank { "My Medical Store" }
+  fun displayStoreName(): String = storeName.trim().ifBlank { "FA Pharmax" }
 }
 
 @JsonClass(generateAdapter = true)

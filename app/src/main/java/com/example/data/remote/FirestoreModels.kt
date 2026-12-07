@@ -98,7 +98,7 @@ object FirestoreKeyUtils {
     val map =
       mutableMapOf<String, Any>(
         "userId" to uid,
-        "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
+        "storeName" to storeName.trim().take(140).ifBlank { "FA Pharmax" },
         "storeAddress" to storeAddress.trim().take(300),
         "phoneNumber" to phoneNumber.trim().take(40),
         "dlNumber" to dlNumber.trim().take(80),
@@ -117,7 +117,7 @@ object FirestoreKeyUtils {
   fun StoreProfile.toFirestoreUpdateMap(): Map<String, Any> {
     val map =
       mutableMapOf<String, Any>(
-        "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
+        "storeName" to storeName.trim().take(140).ifBlank { "FA Pharmax" },
         "storeAddress" to storeAddress.trim().take(300),
         "phoneNumber" to phoneNumber.trim().take(40),
         "dlNumber" to dlNumber.trim().take(80),
