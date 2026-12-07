@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "999164718621",
+    "project_id": "faizan-medical-store",
+    "storage_bucket": "faizan-medical-store.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:999164718621:android:9704ca4fdc8ddf344fa0f4",
+        "android_client_info": {
+          "package_name": "com.aistudio.faizanpharmacy.kmrtvz"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "999164718621-h81h0jje1sp30un0ifuv2m7e68n3h5oa.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.faizanpharmacy.kmrtvz",
+            "certificate_hash": "af9f77565e3ea680b0bdde924f959a66b1e1557a"
+          }
+        },
+        {
+          "client_id": "999164718621-3u723s332n95pv20dl3luk2qdupa6mfs.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBQrbCvEMZjkSN8W-HLilqETDx_Swl2yK8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "999164718621-3u723s332n95pv20dl3luk2qdupa6mfs.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

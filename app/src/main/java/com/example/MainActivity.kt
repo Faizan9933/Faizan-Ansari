@@ -3,6 +3,7 @@ package com.example
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -97,6 +98,8 @@ import com.example.data.repository.PharmacyRepository
 import com.example.ui.AppTab
 import com.example.ui.PharmacyViewModel
 import com.example.ui.PharmacyViewModelFactory
+import com.example.ui.components.ChangeSixDigitPinDialog
+import com.example.ui.components.ForgotSixDigitPinDialog
 import com.example.ui.components.InvoicePreviewDialog
 import com.example.ui.components.MedicineEditorDialog
 import com.example.ui.components.MrpExpiryBackDialog
@@ -147,6 +150,7 @@ class MainActivity : ComponentActivity() {
               appContext = applicationContext,
               dao = dao,
               storeProfilePrefs = storeProfilePrefs,
+              pinPrefs = pinPrefs,
               serializeItems = { items -> itemsAdapter.toJson(items) },
             )
           }
@@ -275,6 +279,8 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
   var showSplash by rememberSaveable { mutableStateOf(true) }
   var showAddEditor by remember { mutableStateOf(false) }
   var showStoreProfileEditor by remember { mutableStateOf(false) }
+  var showChangePinDialog by remember { mutableStateOf(false) }
+  var showForgotPinDialog by remember { mutableStateOf(false) }
   var editingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
   var restockingMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
   var mrpExpiryMedicine by remember { mutableStateOf<MedicineEntity?>(null) }
@@ -416,6 +422,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
               onDigitPress = viewModel::onPinDigitPressed,
               onBackspace = viewModel::onPinBackspace,
               onClear = viewModel::onPinClear,
+              onForgotPinClick = { showForgotPinDialog = true },
               onSignOutCloud = viewModel::signOutGoogle,
             )
           }
@@ -423,6 +430,20 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
         SnackbarHost(
           hostState = snackbarHostState,
           modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+        )
+      }
+
+      if (showForgotPinDialog) {
+        ForgotSixDigitPinDialog(
+          user = cloudAccountState.user,
+          onDismiss = { showForgotPinDialog = false },
+          onSubmitWithPasswordReauth = viewModel::resetOwnerPinWithPassword,
+          onSubmitWithGoogleReauth = { newPin, confirmPin, onOk, onErr ->
+            viewModel.resetOwnerPinWithGoogle(context, newPin, confirmPin, onOk, onErr)
+          },
+          onSuccessMessage = { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+          },
         )
       }
     } else {
@@ -522,6 +543,9 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                       onSearchChange = viewModel::setInventoryQuery,
                       onFilterChange = viewModel::setInventoryFilter,
                       onDosageFormSelect = viewModel::setInventoryDosageForm,
+                      onLetterSelect = viewModel::setInventoryLetter,
+                      onCategorySelect = viewModel::setInventoryCategory,
+                      onLoadStarterCatalogToCloud = viewModel::loadStarterCatalogToCloud,
                       onAddNewClick = { showAddEditor = true },
                       onEditClick = { editingMedicine = it },
                       onRestockClick = { restockingMedicine = it },
@@ -579,6 +603,7 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                       storeProfile = storeProfile,
                       auditLogs = auditLogs,
                       cloudAccountState = cloudAccountState,
+                      isLoadingCatalogToCloud = inventoryState.isLoadingCatalogToCloud,
                       onSaveStoreProfile = viewModel::saveStoreProfile,
                       onSignInWithEmail = viewModel::signInWithEmail,
                       onSignUpWithEmail = viewModel::signUpWithEmail,
@@ -586,7 +611,9 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
                       onGoogleSignIn = { viewModel.signInWithGoogle(context) },
                       onGoogleSignOut = viewModel::signOutGoogle,
                       onSyncNow = viewModel::syncNow,
-                      onUpdatePins = viewModel::updatePins,
+                      onLoadStarterCatalogToCloud = viewModel::loadStarterCatalogToCloud,
+                      onOpenChangePinDialog = { showChangePinDialog = true },
+                      onUpdateStaffPin = viewModel::updateStaffPin,
                       onBackupJson = {
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                         jsonBackupLauncher.launch("fa_pharmax_backup_$stamp.json")
@@ -616,6 +643,21 @@ fun FaizanPharmacyApp(viewModel: PharmacyViewModel) {
             viewModel.dismissStoreProfileSetup()
           },
           onSave = viewModel::saveStoreProfile,
+        )
+      }
+
+      if (showChangePinDialog) {
+        ChangeSixDigitPinDialog(
+          user = cloudAccountState.user,
+          onDismiss = { showChangePinDialog = false },
+          onSubmitWithCurrentPin = viewModel::changeOwnerPinWithCurrentPin,
+          onSubmitWithPasswordReauth = viewModel::resetOwnerPinWithPassword,
+          onSubmitWithGoogleReauth = { newPin, confirmPin, onOk, onErr ->
+            viewModel.resetOwnerPinWithGoogle(context, newPin, confirmPin, onOk, onErr)
+          },
+          onSuccessMessage = { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+          },
         )
       }
 
@@ -749,7 +791,6 @@ private fun FaPharmaxTopBar(
             shape = RoundedCornerShape(10.dp),
             color = Color.White,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-            shadowElevation = 1.dp,
           ) {
             Image(
               painter = painterResource(id = R.drawable.fa_pharmax_logo),

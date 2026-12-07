@@ -28,6 +28,7 @@ class StoreProfilePreferences(private val context: Context) {
   private val phoneNumberKey = stringPreferencesKey("phone_number")
   private val dlNumberKey = stringPreferencesKey("dl_number")
   private val gstinKey = stringPreferencesKey("gstin")
+  private val securityPinKey = stringPreferencesKey("security_pin")
   private val updatedAtKey = longPreferencesKey("updated_at")
   private val lastSyncedUidKey = stringPreferencesKey("last_synced_uid")
 
@@ -56,7 +57,23 @@ class StoreProfilePreferences(private val context: Context) {
       prefs[phoneNumberKey] = profile.phoneNumber.trim()
       prefs[dlNumberKey] = profile.dlNumber.trim()
       prefs[gstinKey] = profile.gstin.trim()
+      if (profile.securityPin.isNotBlank()) {
+        prefs[securityPinKey] = profile.securityPin.trim().take(6)
+      }
       prefs[updatedAtKey] = profile.updatedAt
+      if (syncedUid != null) {
+        prefs[lastSyncedUidKey] = syncedUid
+      }
+    }
+  }
+
+  suspend fun saveSecurityPinOnly(pin: String, updatedAt: Long, syncedUid: String? = null) {
+    context.storeProfileDataStore.edit { prefs ->
+      prefs[securityPinKey] = pin.trim().take(6)
+      val prevUpdated = prefs[updatedAtKey] ?: 0L
+      if (updatedAt > prevUpdated) {
+        prefs[updatedAtKey] = updatedAt
+      }
       if (syncedUid != null) {
         prefs[lastSyncedUidKey] = syncedUid
       }
@@ -70,6 +87,7 @@ class StoreProfilePreferences(private val context: Context) {
       prefs.remove(phoneNumberKey)
       prefs.remove(dlNumberKey)
       prefs.remove(gstinKey)
+      prefs.remove(securityPinKey)
       prefs.remove(updatedAtKey)
       if (newSyncedUid != null) {
         prefs[lastSyncedUidKey] = newSyncedUid
@@ -84,6 +102,7 @@ class StoreProfilePreferences(private val context: Context) {
       phoneNumber = this[phoneNumberKey].orEmpty(),
       dlNumber = this[dlNumberKey].orEmpty(),
       gstin = this[gstinKey].orEmpty(),
+      securityPin = this[securityPinKey].orEmpty(),
       updatedAt = this[updatedAtKey] ?: 0L,
     )
 }

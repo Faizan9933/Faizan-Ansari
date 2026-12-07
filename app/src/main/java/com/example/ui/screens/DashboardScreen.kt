@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -53,12 +54,12 @@ import com.example.data.model.ExpiryStatus
 import com.example.data.model.StockStatus
 import com.example.data.model.StoreProfile
 import com.example.data.model.UserRole
-import com.example.data.model.expiryStatus
 import com.example.data.model.formatInr
-import com.example.data.model.stockStatus
 import com.example.ui.DashboardState
 import com.example.ui.InventoryFilter
 import com.example.ui.theme.JetBrainsMonoFamily
+
+private const val DASHBOARD_ALERT_PREVIEW_LIMIT = 15
 
 @Composable
 fun DashboardScreen(
@@ -72,6 +73,10 @@ fun DashboardScreen(
   onOpenInventory: (InventoryFilter) -> Unit,
 ) {
   val isOwner = activeRole == UserRole.OWNER
+  val previewExpiryAlerts =
+    remember(dashboard.expiryAlerts) { dashboard.expiryAlerts.take(DASHBOARD_ALERT_PREVIEW_LIMIT) }
+  val previewLowStockAlerts =
+    remember(dashboard.lowStockAlerts) { dashboard.lowStockAlerts.take(DASHBOARD_ALERT_PREVIEW_LIMIT) }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -79,7 +84,7 @@ fun DashboardScreen(
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
     // Store Hero Summary Card
-    item {
+    item(key = "dash_hero") {
       Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -111,15 +116,18 @@ fun DashboardScreen(
                   color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (storeProfile.isConfigured) {
-                  val subDetails = buildList {
-                    if (storeProfile.storeAddress.isNotBlank()) add(storeProfile.storeAddress.trim())
-                    if (storeProfile.phoneNumber.isNotBlank()) add("Ph: ${storeProfile.phoneNumber.trim()}")
-                    if (storeProfile.dlNumber.isNotBlank()) add("DL: ${storeProfile.dlNumber.trim()}")
-                    if (storeProfile.gstin.isNotBlank()) add("GSTIN: ${storeProfile.gstin.trim()}")
-                  }
+                  val subDetails =
+                    remember(storeProfile) {
+                      buildList {
+                        if (storeProfile.storeAddress.isNotBlank()) add(storeProfile.storeAddress.trim())
+                        if (storeProfile.phoneNumber.isNotBlank()) add("Ph: ${storeProfile.phoneNumber.trim()}")
+                        if (storeProfile.dlNumber.isNotBlank()) add("DL: ${storeProfile.dlNumber.trim()}")
+                        if (storeProfile.gstin.isNotBlank()) add("GSTIN: ${storeProfile.gstin.trim()}")
+                      }.joinToString(" • ")
+                    }
                   if (subDetails.isNotEmpty()) {
                     Text(
-                      text = subDetails.joinToString(" • "),
+                      text = subDetails,
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -184,7 +192,7 @@ fun DashboardScreen(
     }
 
     // KPI Cards
-    item {
+    item(key = "dash_kpis") {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (isOwner) {
           Row(
@@ -194,7 +202,7 @@ fun DashboardScreen(
             MetricTile(
               modifier = Modifier.weight(1f),
               title = "Total Stock Value",
-              value = formatInr(dashboard.totalStockValue),
+              value = remember(dashboard.totalStockValue) { formatInr(dashboard.totalStockValue) },
               subtitle = "${dashboard.totalMedicines} SKUs in store",
               icon = Icons.Filled.CurrencyRupee,
               containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -203,7 +211,7 @@ fun DashboardScreen(
             MetricTile(
               modifier = Modifier.weight(1f),
               title = "Today's Sales",
-              value = formatInr(dashboard.todaySalesTotal),
+              value = remember(dashboard.todaySalesTotal) { formatInr(dashboard.todaySalesTotal) },
               subtitle = "${dashboard.todayBillCount} bills today",
               icon = Icons.Filled.ReceiptLong,
               containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -284,7 +292,7 @@ fun DashboardScreen(
     }
 
     // Near Expiry / Expired Alerts Section
-    item {
+    item(key = "dash_expiry_header") {
       SectionHeader(
         title = "Near Expiry & Expired Alerts (≤ 90 days)",
         count = dashboard.expiryAlerts.size,
@@ -294,13 +302,17 @@ fun DashboardScreen(
     }
 
     if (dashboard.expiryAlerts.isEmpty()) {
-      item {
+      item(key = "dash_expiry_empty") {
         EmptyAlertCard("No medicines expiring within the next 90 days.")
       }
     } else {
-      items(dashboard.expiryAlerts, key = { "exp_${it.id}" }) { med ->
-        val expStatus = med.expiryStatus()
-        val isExpired = expStatus == ExpiryStatus.EXPIRED
+      items(
+        items = previewExpiryAlerts,
+        key = { "exp_${it.entity.id}" },
+        contentType = { "alert_row" },
+      ) { item ->
+        val med = item.entity
+        val isExpired = item.expiryStatus == ExpiryStatus.EXPIRED
         AlertRowCard(
           brandName = med.brandName,
           detail = "${med.dosageForm} • Batch ${med.batchNo} • ${med.rackLocation} • Qty ${med.packQuantity}",
@@ -321,10 +333,20 @@ fun DashboardScreen(
             } else null,
         )
       }
+      if (dashboard.expiryAlerts.size > DASHBOARD_ALERT_PREVIEW_LIMIT) {
+        item(key = "dash_expiry_more") {
+          TextButton(
+            onClick = { onOpenInventory(InventoryFilter.NEAR_EXPIRY) },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("View All ${dashboard.expiryAlerts.size} Expiry Alerts in Inventory")
+          }
+        }
+      }
     }
 
     // Out of Stock / Low Stock Alerts Section
-    item {
+    item(key = "dash_low_stock_header") {
       Spacer(modifier = Modifier.height(4.dp))
       SectionHeader(
         title = "Out of Stock & Low Stock Alerts (Qty ≤ 5)",
@@ -335,15 +357,20 @@ fun DashboardScreen(
     }
 
     if (dashboard.lowStockAlerts.isEmpty()) {
-      item {
+      item(key = "dash_low_stock_empty") {
         EmptyAlertCard("All medicines are well-stocked above 5 packs.")
       }
     } else {
-      items(dashboard.lowStockAlerts, key = { "low_${it.id}" }) { med ->
-        val isOut = med.stockStatus() == StockStatus.OUT_OF_STOCK
+      items(
+        items = previewLowStockAlerts,
+        key = { "low_${it.entity.id}" },
+        contentType = { "alert_row" },
+      ) { item ->
+        val med = item.entity
+        val isOut = item.stockStatus == StockStatus.OUT_OF_STOCK
         AlertRowCard(
           brandName = med.brandName,
-          detail = "${med.dosageForm} • ${med.rackLocation} • MRP ${formatInr(med.mrp)}",
+          detail = "${med.dosageForm} • ${med.rackLocation} • MRP ${item.mrpFormatted}",
           badgeText = if (isOut) "OUT OF STOCK" else "LOW: ${med.packQuantity} left",
           isCritical = isOut,
           trailingAction =
@@ -363,9 +390,19 @@ fun DashboardScreen(
             } else null,
         )
       }
+      if (dashboard.lowStockAlerts.size > DASHBOARD_ALERT_PREVIEW_LIMIT) {
+        item(key = "dash_low_stock_more") {
+          TextButton(
+            onClick = { onOpenInventory(InventoryFilter.LOW_OR_OUT) },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("View All ${dashboard.lowStockAlerts.size} Stock Alerts in Inventory")
+          }
+        }
+      }
     }
 
-    item { Spacer(modifier = Modifier.height(24.dp)) }
+    item(key = "dash_bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
   }
 }
 
@@ -493,7 +530,12 @@ private fun AlertRowCard(
   Card(
     shape = MaterialTheme.shapes.medium,
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, if (isCritical) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+    border =
+      BorderStroke(
+        1.dp,
+        if (isCritical) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+        else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f),
+      ),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth().background(container.copy(alpha = 0.2f)).padding(12.dp),

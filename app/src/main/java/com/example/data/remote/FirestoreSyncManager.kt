@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.example.data.local.MedicineEntity
 import com.example.data.local.PharmacyDao
+import com.example.data.local.PinConfig
+import com.example.data.local.PinPreferences
 import com.example.data.local.SaleInvoiceEntity
 import com.example.data.local.StoreProfilePreferences
 import com.example.data.model.InvoiceItem
@@ -11,6 +13,7 @@ import com.example.data.model.StoreProfile
 import com.example.data.remote.FirestoreKeyUtils.hasMedicineContentChanged
 import com.example.data.remote.FirestoreKeyUtils.hasProfileContentChanged
 import com.example.data.remote.FirestoreKeyUtils.toFirestoreCreateMap
+import com.example.data.remote.FirestoreKeyUtils.toFirestoreSecurityPinMap
 import com.example.data.remote.FirestoreKeyUtils.toFirestoreUpdateMap
 import com.example.data.remote.FirestoreKeyUtils.toInvoiceItems
 import com.example.data.remote.FirestoreKeyUtils.toLocalEntity
@@ -19,16 +22,20 @@ import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +45,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface CloudSyncState {
   data object SignedOut : CloudSyncState
@@ -57,6 +65,7 @@ class FirestoreSyncManager(
   private val appContext: Context,
   private val dao: PharmacyDao,
   private val storeProfilePrefs: StoreProfilePreferences,
+  private val pinPrefs: PinPreferences,
   private val serializeItems: (List<InvoiceItem>) -> String,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -64,9 +73,18 @@ class FirestoreSyncManager(
   private var activeListenersJob: Job? = null
   private var activeUid: String? = null
 
+  private val pendingMedicineUpserts = ConcurrentHashMap<String, MedicineEntity>()
+  private val batchFlushMutex = Mutex()
+  private var batchFlushJob: Job? = null
+
   private val knownMedicineDocIds = Collections.synchronizedSet(mutableSetOf<String>())
   private val knownBillDocIds = Collections.synchronizedSet(mutableSetOf<String>())
   @Volatile private var hasProfileDocInCloud: Boolean = false
+
+  companion object {
+    private const val FIRESTORE_BATCH_LIMIT = 500
+    private const val BATCH_DEBOUNCE_MS = 250L
+  }
 
   private val _syncState = MutableStateFlow<CloudSyncState>(CloudSyncState.SignedOut)
   val syncState: StateFlow<CloudSyncState> = _syncState.asStateFlow()
@@ -118,6 +136,9 @@ class FirestoreSyncManager(
       activeUid = null
       hasProfileDocInCloud = false
       _profilePromptRequiredForUid.value = null
+      batchFlushJob?.cancel()
+      batchFlushJob = null
+      pendingMedicineUpserts.clear()
       if (job != null) {
         runCatching { job.cancelAndJoin() }
       }
@@ -146,7 +167,24 @@ class FirestoreSyncManager(
           }
 
         val lastSyncedUid = storeProfilePrefs.getLastSyncedUid()
-        val localProfile = storeProfilePrefs.getStoreProfileOnce()
+        val switchedUser = lastSyncedUid.isNotBlank() && lastSyncedUid != uid
+        if (switchedUser) {
+          // Cleanly isolate multi-user local state so User A's invoices/custom stock/PIN never leak into User B.
+          pinPrefs.resetToDefaultsForAccountSwitch()
+          dao.clearInvoices()
+          dao.clearAuditLogs()
+          dao.clearMedicines()
+          dao.insertMedicines(
+            com.example.data.local.SeedData.initialMedicines(
+              com.example.data.local.SeedData.SEED_BASELINE_MILLIS
+            )
+          )
+        }
+
+        val localProfile =
+          if (switchedUser) StoreProfile() else storeProfilePrefs.getStoreProfileOnce()
+        val localPinConfig =
+          if (switchedUser) PinConfig() else pinPrefs.getPinConfigOnce()
         val cloudProfileObj =
           if (profileSnapshot.exists()) {
             profileSnapshot.toObject(
@@ -160,33 +198,67 @@ class FirestoreSyncManager(
         hasProfileDocInCloud = cloudProfile != null && cloudProfile.isConfigured
 
         if (cloudProfile != null && cloudProfile.isConfigured) {
-          val switchedUser = lastSyncedUid.isNotBlank() && lastSyncedUid != uid
+          val effectiveLocal =
+            if (PinConfig.isValidPin(localPinConfig.ownerPin) && localPinConfig.ownerPinUpdatedAt > 0L) {
+              localProfile.copy(securityPin = localPinConfig.ownerPin)
+            } else {
+              localProfile
+            }
           if (switchedUser || !localProfile.isConfigured || cloudProfile.updatedAt >= localProfile.updatedAt) {
-            if (switchedUser || hasProfileContentChanged(localProfile, cloudProfile)) {
+            if (switchedUser || hasProfileContentChanged(effectiveLocal, cloudProfile)) {
               storeProfilePrefs.saveStoreProfile(cloudProfile, syncedUid = uid)
             } else {
               storeProfilePrefs.setLastSyncedUid(uid)
             }
-          } else if (hasProfileContentChanged(localProfile, cloudProfile)) {
-            pushProfileInternal(db, uid, localProfile)
+          } else if (hasProfileContentChanged(effectiveLocal, cloudProfile)) {
+            pushProfileInternal(db, uid, effectiveLocal)
             storeProfilePrefs.setLastSyncedUid(uid)
           } else {
             storeProfilePrefs.setLastSyncedUid(uid)
           }
           _profilePromptRequiredForUid.value = null
         } else {
-          val switchedUser = lastSyncedUid.isNotBlank() && lastSyncedUid != uid
           if (switchedUser) {
             storeProfilePrefs.clearStoreProfile(newSyncedUid = uid)
             _profilePromptRequiredForUid.value = uid
           } else if (localProfile.isConfigured) {
-            pushProfileInternal(db, uid, localProfile)
+            val withPin =
+              if (localProfile.securityPin.isBlank() && PinConfig.isValidPin(localPinConfig.ownerPin)) {
+                localProfile.copy(securityPin = localPinConfig.ownerPin)
+              } else {
+                localProfile
+              }
+            pushProfileInternal(db, uid, withPin)
             storeProfilePrefs.setLastSyncedUid(uid)
             _profilePromptRequiredForUid.value = null
           } else {
             storeProfilePrefs.setLastSyncedUid(uid)
             _profilePromptRequiredForUid.value = uid
           }
+        }
+
+        // Sync 6-digit Owner securityPin cleanly regardless of whether storeName is configured yet
+        val refreshedPinConfig = pinPrefs.getPinConfigOnce()
+        if (cloudProfile != null && PinConfig.isValidPin(cloudProfile.securityPin)) {
+          if (
+            switchedUser ||
+            refreshedPinConfig.ownerPinUpdatedAt == 0L ||
+            cloudProfile.updatedAt >= refreshedPinConfig.ownerPinUpdatedAt
+          ) {
+            pinPrefs.applyCloudSecurityPin(cloudProfile.securityPin, cloudProfile.updatedAt)
+            storeProfilePrefs.saveSecurityPinOnly(
+              cloudProfile.securityPin,
+              cloudProfile.updatedAt,
+              syncedUid = uid,
+            )
+          } else if (
+            refreshedPinConfig.ownerPinUpdatedAt > cloudProfile.updatedAt &&
+            refreshedPinConfig.ownerPin != cloudProfile.securityPin
+          ) {
+            pushSecurityPinInternal(db, uid, refreshedPinConfig.ownerPin, refreshedPinConfig.ownerPinUpdatedAt)
+          }
+        } else if (!switchedUser && refreshedPinConfig.ownerPinUpdatedAt > 0L && PinConfig.isValidPin(refreshedPinConfig.ownerPin)) {
+          pushSecurityPinInternal(db, uid, refreshedPinConfig.ownerPin, refreshedPinConfig.ownerPinUpdatedAt)
         }
 
         // 2. Sync users/{uid}/medicines
@@ -337,17 +409,32 @@ class FirestoreSyncManager(
                   DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
                 ) ?: return@collect
               val cloudProfile = cloudObj.toLocalProfile()
-              if (!cloudProfile.isConfigured) return@collect
               syncMutex.withLock {
-                hasProfileDocInCloud = true
-                val localProfile = storeProfilePrefs.getStoreProfileOnce()
+                val localPinConfig = pinPrefs.getPinConfigOnce()
                 if (
-                  !localProfile.isConfigured ||
-                  (cloudProfile.updatedAt > localProfile.updatedAt &&
-                    hasProfileContentChanged(localProfile, cloudProfile))
+                  PinConfig.isValidPin(cloudProfile.securityPin) &&
+                  (localPinConfig.ownerPinUpdatedAt == 0L || cloudProfile.updatedAt >= localPinConfig.ownerPinUpdatedAt) &&
+                  localPinConfig.ownerPin != cloudProfile.securityPin
                 ) {
-                  storeProfilePrefs.saveStoreProfile(cloudProfile, syncedUid = uid)
-                  _profilePromptRequiredForUid.value = null
+                  pinPrefs.applyCloudSecurityPin(cloudProfile.securityPin, cloudProfile.updatedAt)
+                  storeProfilePrefs.saveSecurityPinOnly(
+                    cloudProfile.securityPin,
+                    cloudProfile.updatedAt,
+                    syncedUid = uid,
+                  )
+                }
+
+                if (cloudProfile.isConfigured) {
+                  hasProfileDocInCloud = true
+                  val localProfile = storeProfilePrefs.getStoreProfileOnce()
+                  if (
+                    !localProfile.isConfigured ||
+                    (cloudProfile.updatedAt > localProfile.updatedAt &&
+                      hasProfileContentChanged(localProfile, cloudProfile))
+                  ) {
+                    storeProfilePrefs.saveStoreProfile(cloudProfile, syncedUid = uid)
+                    _profilePromptRequiredForUid.value = null
+                  }
                 }
               }
             }
@@ -368,54 +455,95 @@ class FirestoreSyncManager(
             }
             .collect { snapshot ->
               if (currentUidOrNull() != uid) return@collect
+              if (snapshot.documentChanges.isEmpty() && snapshot.metadata.isFromCache) return@collect
               syncMutex.withLock {
+                val changes = snapshot.documentChanges
+                val isIncremental = changes.isNotEmpty() && changes.size < 40 && knownMedicineDocIds.isNotEmpty()
                 val localMeds = dao.getAllMedicinesOnce()
                 val localByBrand = localMeds.associateBy { it.brandName.trim().lowercase(Locale.ROOT) }
                 val localByDocId = localMeds.associateBy { FirestoreKeyUtils.medicineDocId(it.brandName) }
 
-                for (change in snapshot.documentChanges) {
-                  if (change.type == DocumentChange.Type.REMOVED) {
-                    val removedId = change.document.id
-                    if (!snapshot.metadata.isFromCache && removedId in knownMedicineDocIds) {
-                      localByDocId[removedId]?.let { toDelete ->
-                        dao.deleteMedicineById(toDelete.id)
+                val (toDeleteIds, toInsert, toUpdate) =
+                  withContext(Dispatchers.Default) {
+                    val deletes = mutableListOf<Long>()
+                    val inserts = mutableListOf<MedicineEntity>()
+                    val updates = mutableListOf<MedicineEntity>()
+
+                    if (isIncremental) {
+                      for (change in changes) {
+                        when (change.type) {
+                          DocumentChange.Type.REMOVED -> {
+                            val removedId = change.document.id
+                            if (!snapshot.metadata.isFromCache && removedId in knownMedicineDocIds) {
+                              localByDocId[removedId]?.let { deletes.add(it.id) }
+                              knownMedicineDocIds.remove(removedId)
+                            }
+                          }
+                          DocumentChange.Type.ADDED,
+                          DocumentChange.Type.MODIFIED -> {
+                            val cloudMed =
+                              change.document.toObject(
+                                FirestoreMedicine::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                              )
+                            if (cloudMed.id.isNotBlank()) knownMedicineDocIds.add(cloudMed.id)
+                            if (cloudMed.brandName.isNotBlank()) {
+                              val local = localByBrand[cloudMed.brandName.trim().lowercase(Locale.ROOT)]
+                              if (local == null) {
+                                inserts.add(cloudMed.toLocalEntity(existingId = 0L))
+                              } else if (
+                                cloudMed.updatedAtMillis > local.updatedAt &&
+                                hasMedicineContentChanged(local, cloudMed)
+                              ) {
+                                updates.add(cloudMed.toLocalEntity(existingId = local.id))
+                              }
+                            }
+                          }
+                        }
                       }
-                      knownMedicineDocIds.remove(removedId)
+                    } else {
+                      for (change in changes) {
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                          val removedId = change.document.id
+                          if (!snapshot.metadata.isFromCache && removedId in knownMedicineDocIds) {
+                            localByDocId[removedId]?.let { deletes.add(it.id) }
+                            knownMedicineDocIds.remove(removedId)
+                          }
+                        }
+                      }
+                      val cloudMeds =
+                        snapshot.documents.mapNotNull { doc ->
+                          doc.toObject(
+                            FirestoreMedicine::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                          )
+                        }
+                      knownMedicineDocIds.addAll(cloudMeds.mapNotNull { it.id.takeIf(String::isNotBlank) })
+                      for (cloudMed in cloudMeds) {
+                        if (cloudMed.brandName.isBlank()) continue
+                        val local = localByBrand[cloudMed.brandName.trim().lowercase(Locale.ROOT)]
+                        if (local == null) {
+                          inserts.add(cloudMed.toLocalEntity(existingId = 0L))
+                        } else if (
+                          cloudMed.updatedAtMillis > local.updatedAt &&
+                          hasMedicineContentChanged(local, cloudMed)
+                        ) {
+                          updates.add(cloudMed.toLocalEntity(existingId = local.id))
+                        }
+                      }
                     }
+                    Triple(deletes, inserts, updates)
                   }
-                }
 
-                val cloudMeds =
-                  snapshot.documents.mapNotNull { doc ->
-                    doc.toObject(
-                      FirestoreMedicine::class.java,
-                      DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                    )
-                  }
-                knownMedicineDocIds.addAll(cloudMeds.mapNotNull { it.id.takeIf(String::isNotBlank) })
-
-                val toInsert = mutableListOf<MedicineEntity>()
-                val toUpdate = mutableListOf<MedicineEntity>()
-                for (cloudMed in cloudMeds) {
-                  if (cloudMed.brandName.isBlank()) continue
-                  val local = localByBrand[cloudMed.brandName.trim().lowercase(Locale.ROOT)]
-                  if (local == null) {
-                    toInsert.add(cloudMed.toLocalEntity(existingId = 0L))
-                  } else if (
-                    cloudMed.updatedAtMillis > local.updatedAt &&
-                    hasMedicineContentChanged(local, cloudMed)
-                  ) {
-                    toUpdate.add(cloudMed.toLocalEntity(existingId = local.id))
-                  }
-                }
+                for (id in toDeleteIds) dao.deleteMedicineById(id)
                 if (toInsert.isNotEmpty()) dao.insertMedicines(toInsert)
                 for (med in toUpdate) dao.updateMedicine(med)
 
                 _syncState.value =
                   CloudSyncState.Synced(
                     lastSyncedAt = System.currentTimeMillis(),
-                    syncedMedicines = dao.countMedicines(),
-                    syncedBills = dao.getAllInvoicesOnce().size,
+                    syncedMedicines = (localMeds.size - toDeleteIds.size + toInsert.size).coerceAtLeast(0),
+                    syncedBills = knownBillDocIds.size,
                   )
               }
             }
@@ -481,16 +609,18 @@ class FirestoreSyncManager(
       }
   }
 
-  suspend fun pushStoreProfile(profile: StoreProfile) {
+  fun pushStoreProfile(profile: StoreProfile) {
     val uid = currentUidOrNull() ?: return
     val db = safeFirestore() ?: return
     if (!profile.isConfigured) return
     _profilePromptRequiredForUid.value = null
-    runCatching { pushProfileInternal(db, uid, profile) }
-      .onFailure { err ->
-        if (err is CancellationException) throw err
-        Log.e("FirestoreSyncManager", "Store profile sync failed (kept offline)", err)
-      }
+    scope.launch {
+      runCatching { pushProfileInternal(db, uid, profile) }
+        .onFailure { err ->
+          if (err is CancellationException) throw err
+          Log.e("FirestoreSyncManager", "Store profile sync failed (kept offline)", err)
+        }
+    }
   }
 
   private suspend fun pushProfileInternal(
@@ -510,72 +640,153 @@ class FirestoreSyncManager(
           hasProfileDocInCloud = false
         }
       }
-      docRef.set(profile.toFirestoreCreateMap(uid)).await()
+      docRef.set(profile.toFirestoreCreateMap(uid), SetOptions.merge()).await()
       hasProfileDocInCloud = true
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.WRITE, path)
     }
   }
 
-  suspend fun pushMedicineUpsert(medicine: MedicineEntity, previousBrandName: String? = null) {
+  suspend fun pushSecurityPin(securityPin: String, updatedAtMillis: Long) {
+    val uid = currentUidOrNull() ?: return
+    val db = safeFirestore() ?: return
+    if (!PinConfig.isValidPin(securityPin)) return
+    val job =
+      scope.async {
+        runCatching { pushSecurityPinInternal(db, uid, securityPin, updatedAtMillis) }
+          .onFailure { err ->
+            if (err is CancellationException) throw err
+            Log.e("FirestoreSyncManager", "Security PIN cloud sync queued offline", err)
+          }
+      }
+    withTimeoutOrNull(1200L) { job.await() }
+  }
+
+  private suspend fun pushSecurityPinInternal(
+    db: FirebaseFirestore,
+    uid: String,
+    securityPin: String,
+    updatedAtMillis: Long,
+  ) {
+    val docRef = profileDocRef(db, uid)
+    val path = "users/$uid/profile/${FirestoreKeyUtils.STORE_PROFILE_DOC_ID}"
+    try {
+      docRef
+        .set(toFirestoreSecurityPinMap(uid, securityPin, updatedAtMillis), SetOptions.merge())
+        .await()
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+    }
+  }
+
+  fun pushMedicineUpsert(medicine: MedicineEntity, previousBrandName: String? = null) {
     val uid = currentUidOrNull() ?: return
     val db = safeFirestore() ?: return
     val newDocId = FirestoreKeyUtils.medicineDocId(medicine.brandName)
     if (!previousBrandName.isNullOrBlank()) {
       val oldDocId = FirestoreKeyUtils.medicineDocId(previousBrandName)
       if (oldDocId != newDocId) {
-        val oldPath = "users/$uid/medicines/$oldDocId"
-        try {
-          medicinesRef(db, uid).document(oldDocId).delete().await()
-          knownMedicineDocIds.remove(oldDocId)
-        } catch (e: CancellationException) {
-          throw e
-        } catch (t: Throwable) {
-          Log.w("FirestoreSyncManager", "Delete old renamed medicine doc skipped: $oldPath", t)
+        pendingMedicineUpserts.remove(oldDocId)
+        scope.launch {
+          val oldPath = "users/$uid/medicines/$oldDocId"
+          try {
+            medicinesRef(db, uid).document(oldDocId).delete().await()
+            knownMedicineDocIds.remove(oldDocId)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (t: Throwable) {
+            Log.w("FirestoreSyncManager", "Delete old renamed medicine doc skipped: $oldPath", t)
+          }
         }
       }
     }
-    runCatching { pushMedicinesInternal(db, uid, listOf(medicine)) }
-      .onFailure { err ->
-        if (err is CancellationException) throw err
-        Log.e("FirestoreSyncManager", "Medicine sync skipped (kept offline in Room)", err)
-      }
+    pendingMedicineUpserts[newDocId] = medicine
+    scheduleDebouncedBatchFlush(db, uid)
   }
 
-  suspend fun pushMedicinesBatch(medicines: List<MedicineEntity>) {
+  fun pushMedicinesBatch(medicines: List<MedicineEntity>) {
     val uid = currentUidOrNull() ?: return
     val db = safeFirestore() ?: return
     if (medicines.isEmpty()) return
-    runCatching { pushMedicinesInternal(db, uid, medicines) }
-      .onFailure { err ->
-        if (err is CancellationException) throw err
-        Log.e("FirestoreSyncManager", "Batch medicine sync failed (kept offline in Room)", err)
-      }
-  }
-
-  suspend fun pushMedicineDelete(brandName: String) {
-    val uid = currentUidOrNull() ?: return
-    val db = safeFirestore() ?: return
-    val docId = FirestoreKeyUtils.medicineDocId(brandName)
-    val path = "users/$uid/medicines/$docId"
-    try {
-      medicinesRef(db, uid).document(docId).delete().await()
-      knownMedicineDocIds.remove(docId)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (t: Throwable) {
-      runCatching { handleFirestoreError(t, OperationType.DELETE, path) }
+    for (med in medicines) {
+      pendingMedicineUpserts[FirestoreKeyUtils.medicineDocId(med.brandName)] = med
+    }
+    if (medicines.size >= 50) {
+      scope.launch { flushPendingMedicineBatches(db, uid) }
+    } else {
+      scheduleDebouncedBatchFlush(db, uid)
     }
   }
 
-  suspend fun pushBill(invoice: SaleInvoiceEntity, items: List<InvoiceItem>) {
+  private fun scheduleDebouncedBatchFlush(db: FirebaseFirestore, uid: String) {
+    batchFlushJob?.cancel()
+    batchFlushJob =
+      scope.launch {
+        if (pendingMedicineUpserts.size < FIRESTORE_BATCH_LIMIT) {
+          delay(BATCH_DEBOUNCE_MS)
+        }
+        flushPendingMedicineBatches(db, uid)
+      }
+  }
+
+  private suspend fun flushPendingMedicineBatches(db: FirebaseFirestore, uid: String) {
+    batchFlushMutex.withLock {
+      if (pendingMedicineUpserts.isEmpty()) return
+      val snapshotKeys = pendingMedicineUpserts.keys.toList()
+      val batchList = mutableListOf<MedicineEntity>()
+      for (key in snapshotKeys) {
+        pendingMedicineUpserts.remove(key)?.let { batchList.add(it) }
+      }
+      if (batchList.isEmpty()) return
+      runCatching {
+          if (batchList.size >= 25) {
+            _syncState.value = CloudSyncState.Syncing
+          }
+          pushMedicinesInternal(db, uid, batchList)
+          if (batchList.size >= 25) {
+            _syncState.value =
+              CloudSyncState.Synced(
+                lastSyncedAt = System.currentTimeMillis(),
+                syncedMedicines = dao.countMedicines(),
+                syncedBills = knownBillDocIds.size,
+              )
+          }
+        }
+        .onFailure { err ->
+          if (err is CancellationException) throw err
+          Log.e("FirestoreSyncManager", "Background batch medicine sync failed (kept offline in Room)", err)
+        }
+    }
+  }
+
+  fun pushMedicineDelete(brandName: String) {
     val uid = currentUidOrNull() ?: return
     val db = safeFirestore() ?: return
-    runCatching { pushBillInternal(db, uid, invoice, items) }
-      .onFailure { err ->
-        if (err is CancellationException) throw err
-        Log.e("FirestoreSyncManager", "Bill sync failed (kept offline in Room)", err)
+    val docId = FirestoreKeyUtils.medicineDocId(brandName)
+    pendingMedicineUpserts.remove(docId)
+    scope.launch {
+      val path = "users/$uid/medicines/$docId"
+      try {
+        medicinesRef(db, uid).document(docId).delete().await()
+        knownMedicineDocIds.remove(docId)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        runCatching { handleFirestoreError(t, OperationType.DELETE, path) }
       }
+    }
+  }
+
+  fun pushBill(invoice: SaleInvoiceEntity, items: List<InvoiceItem>) {
+    val uid = currentUidOrNull() ?: return
+    val db = safeFirestore() ?: return
+    scope.launch {
+      runCatching { pushBillInternal(db, uid, invoice, items) }
+        .onFailure { err ->
+          if (err is CancellationException) throw err
+          Log.e("FirestoreSyncManager", "Bill sync failed (kept offline in Room)", err)
+        }
+    }
   }
 
   private suspend fun pushMedicinesInternal(
@@ -583,7 +794,7 @@ class FirestoreSyncManager(
     uid: String,
     medicines: List<MedicineEntity>,
   ) {
-    medicines.chunked(350).forEach { chunk ->
+    medicines.chunked(FIRESTORE_BATCH_LIMIT).forEach { chunk ->
       val batch = db.batch()
       val createdIds = mutableListOf<String>()
       for (med in chunk) {

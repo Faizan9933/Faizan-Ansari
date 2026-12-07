@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
@@ -26,6 +27,7 @@ data class PinConfig(
   val ownerPin: String = DEFAULT_OWNER_PIN,
   val staffPin: String = DEFAULT_STAFF_PIN,
   val legacyPinsReset: Boolean = false,
+  val ownerPinUpdatedAt: Long = 0L,
 ) {
   companion object {
     const val PIN_LENGTH = 6
@@ -41,6 +43,7 @@ class PinPreferences(private val context: Context) {
   private val ownerPinKey = stringPreferencesKey("owner_pin")
   private val staffPinKey = stringPreferencesKey("staff_pin")
   private val legacyPinsResetKey = booleanPreferencesKey("legacy_pins_reset_v6")
+  private val pinUpdatedAtKey = longPreferencesKey("owner_pin_updated_at")
   private val catalogVersionKey = intPreferencesKey("catalog_version")
 
   val pinConfig: Flow<PinConfig> =
@@ -55,6 +58,7 @@ class PinPreferences(private val context: Context) {
           ownerPin = if (rawOwner != null && PinConfig.isValidPin(rawOwner)) rawOwner else PinConfig.DEFAULT_OWNER_PIN,
           staffPin = if (rawStaff != null && PinConfig.isValidPin(rawStaff)) rawStaff else PinConfig.DEFAULT_STAFF_PIN,
           legacyPinsReset = prefs[legacyPinsResetKey] ?: false,
+          ownerPinUpdatedAt = prefs[pinUpdatedAtKey] ?: 0L,
         )
       }
 
@@ -70,6 +74,7 @@ class PinPreferences(private val context: Context) {
       if (hasLegacyOwner || hasLegacyStaff) {
         prefs.remove(ownerPinKey)
         prefs.remove(staffPinKey)
+        prefs.remove(pinUpdatedAtKey)
         prefs[legacyPinsResetKey] = true
         wasReset = true
       }
@@ -77,13 +82,55 @@ class PinPreferences(private val context: Context) {
     return wasReset
   }
 
-  suspend fun updatePins(ownerPin: String, staffPin: String) {
+  suspend fun updatePins(
+    ownerPin: String,
+    staffPin: String,
+    updatedAtMillis: Long = System.currentTimeMillis(),
+  ) {
     require(PinConfig.isValidPin(ownerPin)) { "Owner PIN must be ${PinConfig.PIN_LENGTH} digits" }
     require(PinConfig.isValidPin(staffPin)) { "Staff PIN must be ${PinConfig.PIN_LENGTH} digits" }
     context.pinDataStore.edit { prefs ->
       prefs[ownerPinKey] = ownerPin
       prefs[staffPinKey] = staffPin
       prefs[legacyPinsResetKey] = false
+      prefs[pinUpdatedAtKey] = updatedAtMillis
+    }
+  }
+
+  suspend fun updateOwnerPin(
+    ownerPin: String,
+    updatedAtMillis: Long = System.currentTimeMillis(),
+  ) {
+    require(PinConfig.isValidPin(ownerPin)) { "Owner PIN must be ${PinConfig.PIN_LENGTH} digits" }
+    context.pinDataStore.edit { prefs ->
+      prefs[ownerPinKey] = ownerPin
+      prefs[legacyPinsResetKey] = false
+      prefs[pinUpdatedAtKey] = updatedAtMillis
+    }
+  }
+
+  suspend fun applyCloudSecurityPin(
+    cloudPin: String,
+    cloudUpdatedAtMillis: Long,
+  ) {
+    if (!PinConfig.isValidPin(cloudPin)) return
+    context.pinDataStore.edit { prefs ->
+      prefs[ownerPinKey] = cloudPin
+      val currentStaff = prefs[staffPinKey] ?: PinConfig.DEFAULT_STAFF_PIN
+      if (currentStaff == cloudPin) {
+        prefs[staffPinKey] = if (cloudPin == "999999") "888888" else "999999"
+      }
+      prefs[legacyPinsResetKey] = false
+      prefs[pinUpdatedAtKey] = cloudUpdatedAtMillis
+    }
+  }
+
+  suspend fun resetToDefaultsForAccountSwitch() {
+    context.pinDataStore.edit { prefs ->
+      prefs.remove(ownerPinKey)
+      prefs.remove(staffPinKey)
+      prefs.remove(pinUpdatedAtKey)
+      prefs.remove(legacyPinsResetKey)
     }
   }
 

@@ -17,6 +17,10 @@ data class MedicineEntity(
   val expiryMonthYear: String,
   val mrp: Double,
   val updatedAt: Long = System.currentTimeMillis(),
+  val manufacturer: String = "",
+  val category: String = "",
+  val purchasePrice: Double = 0.0,
+  val gstPercent: Int = 12,
 )
 
 @JsonClass(generateAdapter = true)

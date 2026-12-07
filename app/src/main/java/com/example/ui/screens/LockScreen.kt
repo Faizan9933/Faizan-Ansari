@@ -78,6 +78,7 @@ fun LockScreen(
   onDigitPress: (Char) -> Unit,
   onBackspace: () -> Unit,
   onClear: () -> Unit,
+  onForgotPinClick: () -> Unit,
   onSignOutCloud: () -> Unit,
 ) {
   val shakeOffset = remember { Animatable(0f) }
@@ -139,6 +140,7 @@ fun LockScreen(
             onDigitPress = onDigitPress,
             onBackspace = onBackspace,
             onClear = onClear,
+            onForgotPinClick = onForgotPinClick,
           )
         }
       } else {
@@ -164,6 +166,7 @@ fun LockScreen(
             onDigitPress = onDigitPress,
             onBackspace = onBackspace,
             onClear = onClear,
+            onForgotPinClick = onForgotPinClick,
           )
         }
       }
@@ -195,7 +198,6 @@ private fun LockBrandAndSessionCard(
         shape = RoundedCornerShape(14.dp),
         color = Color.White,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-        shadowElevation = 2.dp,
       ) {
         Image(
           painter = painterResource(id = R.drawable.fa_pharmax_logo),
@@ -344,6 +346,7 @@ private fun PinPadCard(
   onDigitPress: (Char) -> Unit,
   onBackspace: () -> Unit,
   onClear: () -> Unit,
+  onForgotPinClick: () -> Unit,
 ) {
   Card(
     modifier = modifier,
@@ -516,6 +519,17 @@ private fun PinPadCard(
             }
           }
         }
+      }
+
+      TextButton(
+        onClick = onForgotPinClick,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("forgot_pin_link"),
+      ) {
+        Text(
+          text = "Forgot 6-Digit PIN?",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.primary,
+        )
       }
     }
   }

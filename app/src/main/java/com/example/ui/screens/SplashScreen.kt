@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -44,20 +42,17 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun SplashScreen(onFinished: () -> Unit) {
-  val scale = remember { Animatable(0.84f) }
+  val scale = remember { Animatable(0.92f) }
   val alpha = remember { Animatable(0f) }
 
   LaunchedEffect(Unit) {
     launch {
-      scale.animateTo(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-      )
+      scale.animateTo(targetValue = 1f, animationSpec = tween(durationMillis = 220))
     }
     launch {
-      alpha.animateTo(targetValue = 1f, animationSpec = tween(durationMillis = 450))
+      alpha.animateTo(targetValue = 1f, animationSpec = tween(durationMillis = 220))
     }
-    delay(1300L)
+    delay(650L)
     onFinished()
   }
 
@@ -93,8 +88,6 @@ fun SplashScreen(onFinished: () -> Unit) {
       Surface(
         modifier = Modifier.widthIn(min = 220.dp, max = 280.dp),
         shape = RoundedCornerShape(24.dp),
-        tonalElevation = 4.dp,
-        shadowElevation = 8.dp,
         color = Color.White,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
       ) {

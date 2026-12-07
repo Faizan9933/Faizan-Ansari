@@ -122,7 +122,6 @@ fun AuthGateScreen(
             shape = RoundedCornerShape(16.dp),
             color = Color.White,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            shadowElevation = 2.dp,
           ) {
             Image(
               painter = painterResource(id = R.drawable.fa_pharmax_logo),

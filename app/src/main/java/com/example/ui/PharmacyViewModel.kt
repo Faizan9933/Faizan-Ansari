@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,21 +12,23 @@ import com.example.data.local.SaleInvoiceEntity
 import com.example.data.model.CartItem
 import com.example.data.model.DosageForm
 import com.example.data.model.ExpiryStatus
+import com.example.data.model.IndexedMedicine
 import com.example.data.model.InvoiceItem
 import com.example.data.model.StockStatus
 import com.example.data.model.StoreProfile
 import com.example.data.model.UserRole
-import com.example.data.model.expiryStatus
+import com.example.data.model.buildIndexedMedicines
 import com.example.data.model.isSameDay
-import com.example.data.model.matchesQuery
-import com.example.data.model.stockStatus
 import com.example.data.remote.CloudAuthUser
 import com.example.data.remote.CloudSyncState
 import com.example.data.remote.FirebaseSafeInitializer
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.remote.GoogleAuthManager
 import com.example.data.repository.PharmacyRepository
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +40,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -54,6 +61,7 @@ enum class InventoryFilter(val label: String) {
   NEAR_EXPIRY("Near Expiry"),
 }
 
+@Immutable
 data class SecurityState(
   val isLocked: Boolean = true,
   val activeRole: UserRole? = null,
@@ -68,6 +76,7 @@ data class SecurityState(
   }
 }
 
+@Immutable
 data class CloudAccountUiState(
   val user: CloudAuthUser? = null,
   val syncState: CloudSyncState = CloudSyncState.SignedOut,
@@ -75,27 +84,36 @@ data class CloudAccountUiState(
   val authError: String? = null,
 )
 
+@Immutable
 data class DashboardState(
   val totalMedicines: Int = 0,
   val totalStockValue: Double = 0.0,
   val todaySalesTotal: Double = 0.0,
   val todayBillCount: Int = 0,
-  val expiryAlerts: List<MedicineEntity> = emptyList(),
-  val lowStockAlerts: List<MedicineEntity> = emptyList(),
+  val expiryAlerts: List<IndexedMedicine> = emptyList(),
+  val lowStockAlerts: List<IndexedMedicine> = emptyList(),
 )
 
+@Immutable
 data class InventoryState(
-  val allMedicines: List<MedicineEntity> = emptyList(),
-  val filteredMedicines: List<MedicineEntity> = emptyList(),
+  val totalMedicinesCount: Int = 0,
+  val filteredMedicines: List<IndexedMedicine> = emptyList(),
   val searchQuery: String = "",
   val activeFilter: InventoryFilter = InventoryFilter.ALL,
   val selectedDosageForm: DosageForm? = null,
+  val selectedLetter: Char? = null,
+  val selectedCategory: String? = null,
+  val availableCategories: List<String> = emptyList(),
+  val isLoadingCatalogToCloud: Boolean = false,
+  val filterSignature: String = "",
 )
 
+@Immutable
 data class PosState(
   val searchQuery: String = "",
   val selectedDosageForm: DosageForm? = null,
-  val searchResults: List<MedicineEntity> = emptyList(),
+  val searchResults: List<IndexedMedicine> = emptyList(),
+  val filterSignature: String = "",
   val customerName: String = "",
   val customerMobile: String = "",
   val discountPercentText: String = "0",
@@ -116,6 +134,7 @@ data class PosState(
     get() = (subtotal - discountAmount).coerceAtLeast(0.0)
 }
 
+@OptIn(FlowPreview::class)
 class PharmacyViewModel(
   private val repository: PharmacyRepository,
   private val googleAuthManager: GoogleAuthManager? = null,
@@ -169,10 +188,17 @@ class PharmacyViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   private val _inventoryQuery = MutableStateFlow("")
+  private val debouncedInventoryQuery =
+    _inventoryQuery.debounce { query -> if (query.isBlank()) 0L else 150L }
   private val _inventoryFilter = MutableStateFlow(InventoryFilter.ALL)
   private val _inventoryDosageForm = MutableStateFlow<DosageForm?>(null)
+  private val _inventoryLetter = MutableStateFlow<Char?>(null)
+  private val _inventoryCategory = MutableStateFlow<String?>(null)
+  private val _isCatalogBusy = MutableStateFlow(false)
 
   private val _posQuery = MutableStateFlow("")
+  private val debouncedPosQuery =
+    _posQuery.debounce { query -> if (query.isBlank()) 0L else 150L }
   private val _posDosageForm = MutableStateFlow<DosageForm?>(null)
   private val _customerName = MutableStateFlow("")
   private val _customerMobile = MutableStateFlow("")
@@ -194,6 +220,26 @@ class PharmacyViewModel(
         "Local database read error: ${err.localizedMessage ?: "Please restart or restore backup"}"
       emit(emptyList())
     }
+
+  private data class IndexedCatalogBundle(
+    val indexed: List<IndexedMedicine>,
+    val categories: List<String>,
+  )
+
+  private val indexedCatalogFlow =
+    medicinesFlow
+      .map { meds ->
+        val indexed = buildIndexedMedicines(meds)
+        val categories =
+          indexed
+            .mapNotNull { it.entity.category.trim().takeIf(String::isNotBlank) }
+            .distinct()
+            .sorted()
+        IndexedCatalogBundle(indexed = indexed, categories = categories)
+      }
+      .flowOn(Dispatchers.Default)
+      .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000), replay = 1)
+
   private val invoicesFlow =
     repository.invoices.catch { err ->
       if (err is CancellationException) throw err
@@ -210,73 +256,139 @@ class PharmacyViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   val dashboardState: StateFlow<DashboardState> =
-    combine(medicinesFlow, invoicesFlow) { meds, invoices ->
+    combine(indexedCatalogFlow, invoicesFlow) { catalog, invoices ->
+        val meds = catalog.indexed
         val now = System.currentTimeMillis()
-        val stockValue = meds.sumOf { it.mrp * it.packQuantity.coerceAtLeast(0) }
-        val todayInvoices = invoices.filter { isSameDay(it.createdAt, now) }
-        val expiryAlerts =
-          meds
-            .filter {
-              val status = it.expiryStatus(now)
-              status == ExpiryStatus.EXPIRED || status == ExpiryStatus.NEAR_EXPIRY
-            }
-            .sortedBy { it.expiryStatus(now).ordinal }
-        val lowStockAlerts =
-          meds
-            .filter {
-              val s = it.stockStatus()
-              s == StockStatus.OUT_OF_STOCK || s == StockStatus.LOW_STOCK
-            }
-            .sortedBy { it.packQuantity }
+        var stockValue = 0.0
+        val expiryAlerts = ArrayList<IndexedMedicine>()
+        val lowStockAlerts = ArrayList<IndexedMedicine>()
+
+        for (item in meds) {
+          val qty = item.entity.packQuantity
+          if (qty > 0) {
+            stockValue += item.entity.mrp * qty
+          }
+          if (item.expiryStatus == ExpiryStatus.EXPIRED || item.expiryStatus == ExpiryStatus.NEAR_EXPIRY) {
+            expiryAlerts.add(item)
+          }
+          if (item.stockStatus == StockStatus.OUT_OF_STOCK || item.stockStatus == StockStatus.LOW_STOCK) {
+            lowStockAlerts.add(item)
+          }
+        }
+        expiryAlerts.sortBy { it.expiryStatus.ordinal }
+        lowStockAlerts.sortBy { it.entity.packQuantity }
+
+        var todaySalesTotal = 0.0
+        var todayBillCount = 0
+        for (inv in invoices) {
+          if (isSameDay(inv.createdAt, now)) {
+            todaySalesTotal += inv.grandTotal
+            todayBillCount++
+          }
+        }
 
         DashboardState(
           totalMedicines = meds.size,
           totalStockValue = stockValue,
-          todaySalesTotal = todayInvoices.sumOf { it.grandTotal },
-          todayBillCount = todayInvoices.size,
+          todaySalesTotal = todaySalesTotal,
+          todayBillCount = todayBillCount,
           expiryAlerts = expiryAlerts,
           lowStockAlerts = lowStockAlerts,
         )
       }
+      .flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardState())
 
-  val inventoryState: StateFlow<InventoryState> =
-    combine(medicinesFlow, _inventoryQuery, _inventoryFilter, _inventoryDosageForm) {
-        meds,
-        query,
-        filter,
-        dosageForm ->
-        val now = System.currentTimeMillis()
+  private data class InventoryFilterInputs(
+    val query: String,
+    val filter: InventoryFilter,
+    val dosageForm: DosageForm?,
+    val letter: Char?,
+    val category: String?,
+  )
+
+  private data class InventoryFilteredResult(
+    val totalCount: Int,
+    val filtered: List<IndexedMedicine>,
+    val categories: List<String>,
+    val activeFilter: InventoryFilter,
+    val dosageForm: DosageForm?,
+    val letter: Char?,
+    val category: String?,
+    val filterSignature: String,
+  )
+
+  private val inventoryFiltersFlow =
+    combine(
+      combine(debouncedInventoryQuery, _inventoryFilter, _inventoryDosageForm) { q, f, form -> Triple(q, f, form) },
+      combine(_inventoryLetter, _inventoryCategory) { letter, cat -> Pair(letter, cat) },
+    ) { left, right ->
+      InventoryFilterInputs(
+        query = left.first,
+        filter = left.second,
+        dosageForm = left.third,
+        letter = right.first,
+        category = right.second,
+      )
+    }
+
+  private val filteredInventoryFlow =
+    combine(indexedCatalogFlow, inventoryFiltersFlow) { catalog, inputs ->
+        val qLower = inputs.query.trim().lowercase(Locale.ROOT)
+        val formLower = inputs.dosageForm?.label?.lowercase(Locale.ROOT)
+        val catLower = inputs.category?.trim()?.lowercase(Locale.ROOT)
+        val letter = inputs.letter
+        val filter = inputs.filter
+
         val filtered =
-          meds.filter { med ->
-            val matchesSearch = med.matchesQuery(query)
+          catalog.indexed.filter { item ->
+            val matchesSearch = item.matchesPreindexedQuery(qLower)
+            if (!matchesSearch) return@filter false
             val matchesFilter =
               when (filter) {
                 InventoryFilter.ALL -> true
-                InventoryFilter.LOW_OR_OUT -> med.packQuantity <= 5
-                InventoryFilter.NEAR_EXPIRY -> {
-                  val exp = med.expiryStatus(now)
-                  exp == ExpiryStatus.EXPIRED || exp == ExpiryStatus.NEAR_EXPIRY
-                }
+                InventoryFilter.LOW_OR_OUT -> item.entity.packQuantity <= 5
+                InventoryFilter.NEAR_EXPIRY ->
+                  item.expiryStatus == ExpiryStatus.EXPIRED || item.expiryStatus == ExpiryStatus.NEAR_EXPIRY
               }
-            val matchesForm =
-              dosageForm == null || med.dosageForm.equals(dosageForm.label, ignoreCase = true)
-            matchesSearch && matchesFilter && matchesForm
+            if (!matchesFilter) return@filter false
+            if (formLower != null && item.dosageFormLower != formLower) return@filter false
+            if (letter != null && item.firstLetter != letter) return@filter false
+            if (catLower != null && item.categoryLower != catLower) return@filter false
+            true
           }
 
-        InventoryState(
-          allMedicines = meds,
-          filteredMedicines = filtered,
-          searchQuery = query,
+        InventoryFilteredResult(
+          totalCount = catalog.indexed.size,
+          filtered = filtered,
+          categories = catalog.categories,
           activeFilter = filter,
-          selectedDosageForm = dosageForm,
+          dosageForm = inputs.dosageForm,
+          letter = letter,
+          category = inputs.category,
+          filterSignature = "$qLower|${filter.name}|${formLower.orEmpty()}|${letter ?: ""}|${catLower.orEmpty()}",
+        )
+      }
+      .flowOn(Dispatchers.Default)
+
+  val inventoryState: StateFlow<InventoryState> =
+    combine(filteredInventoryFlow, _inventoryQuery, _isCatalogBusy) { result, liveQuery, catalogBusy ->
+        InventoryState(
+          totalMedicinesCount = result.totalCount,
+          filteredMedicines = result.filtered,
+          searchQuery = liveQuery,
+          activeFilter = result.activeFilter,
+          selectedDosageForm = result.dosageForm,
+          selectedLetter = result.letter,
+          selectedCategory = result.category,
+          availableCategories = result.categories,
+          isLoadingCatalogToCloud = catalogBusy,
+          filterSignature = result.filterSignature,
         )
       }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InventoryState())
 
   private data class PosDraftInputs(
-    val query: String,
-    val dosageForm: DosageForm?,
     val customerName: String,
     val customerMobile: String,
     val discountText: String,
@@ -284,48 +396,64 @@ class PharmacyViewModel(
     val previewInvoice: SaleInvoiceEntity?,
   )
 
+  private data class PosFilteredResult(
+    val results: List<IndexedMedicine>,
+    val medById: Map<Long, MedicineEntity>,
+    val dosageForm: DosageForm?,
+    val filterSignature: String,
+  )
+
   private val posDraftFlow =
     combine(
-      combine(_posQuery, _posDosageForm, _customerName, _customerMobile) { q, form, name, mobile ->
-        listOf<Any?>(q, form, name, mobile)
+      combine(_customerName, _customerMobile, _discountPercentText) { name, mobile, disc ->
+        Triple(name, mobile, disc)
       },
-      combine(_discountPercentText, _cartQuantities, _previewInvoice) { disc, cart, preview ->
-        Triple(disc, cart, preview)
-      },
+      combine(_cartQuantities, _previewInvoice) { cart, preview -> Pair(cart, preview) },
     ) { left, right ->
       PosDraftInputs(
-        query = left[0] as String,
-        dosageForm = left[1] as DosageForm?,
-        customerName = left[2] as String,
-        customerMobile = left[3] as String,
-        discountText = right.first,
-        cartMap = right.second,
-        previewInvoice = right.third,
+        customerName = left.first,
+        customerMobile = left.second,
+        discountText = left.third,
+        cartMap = right.first,
+        previewInvoice = right.second,
       )
     }
 
-  val posState: StateFlow<PosState> =
-    combine(medicinesFlow, invoicesFlow, posDraftFlow) { meds, invoices, draft ->
+  private val filteredPosFlow =
+    combine(indexedCatalogFlow, debouncedPosQuery, _posDosageForm) { catalog, query, dosageForm ->
+        val qLower = query.trim().lowercase(Locale.ROOT)
+        val formLower = dosageForm?.label?.lowercase(Locale.ROOT)
+        val medMap = HashMap<Long, MedicineEntity>(catalog.indexed.size)
         val results =
-          meds.filter { med ->
-            val matchesQuery = med.matchesQuery(draft.query)
-            val matchesForm =
-              draft.dosageForm == null ||
-                med.dosageForm.equals(draft.dosageForm.label, ignoreCase = true)
-            matchesQuery && matchesForm
+          catalog.indexed.filter { item ->
+            medMap[item.entity.id] = item.entity
+            if (!item.matchesPreindexedQuery(qLower)) return@filter false
+            if (formLower != null && item.dosageFormLower != formLower) return@filter false
+            true
           }
-        val medMap = meds.associateBy { it.id }
+        PosFilteredResult(
+          results = results,
+          medById = medMap,
+          dosageForm = dosageForm,
+          filterSignature = "$qLower|${formLower.orEmpty()}",
+        )
+      }
+      .flowOn(Dispatchers.Default)
+
+  val posState: StateFlow<PosState> =
+    combine(filteredPosFlow, _posQuery, invoicesFlow, posDraftFlow) { filtered, liveQuery, invoices, draft ->
         val cartItems =
           draft.cartMap.mapNotNull { (id, qty) ->
-            val med = medMap[id] ?: return@mapNotNull null
+            val med = filtered.medById[id] ?: return@mapNotNull null
             if (med.packQuantity <= 0) return@mapNotNull null
             CartItem(medicine = med, quantity = qty.coerceIn(1, med.packQuantity))
           }
 
         PosState(
-          searchQuery = draft.query,
-          selectedDosageForm = draft.dosageForm,
-          searchResults = results,
+          searchQuery = liveQuery,
+          selectedDosageForm = filtered.dosageForm,
+          searchResults = filtered.results,
+          filterSignature = filtered.filterSignature,
           customerName = draft.customerName,
           customerMobile = draft.customerMobile,
           discountPercentText = draft.discountText,
@@ -735,6 +863,37 @@ class PharmacyViewModel(
     _inventoryDosageForm.value = if (_inventoryDosageForm.value == form) null else form
   }
 
+  fun setInventoryLetter(letter: Char?) {
+    recordUserActivity()
+    _inventoryLetter.value = if (_inventoryLetter.value == letter) null else letter
+  }
+
+  fun setInventoryCategory(category: String?) {
+    recordUserActivity()
+    _inventoryCategory.value = if (_inventoryCategory.value == category) null else category
+  }
+
+  fun loadStarterCatalogToCloud() {
+    recordUserActivity()
+    val role = _securityState.value.activeRole
+    if (role != UserRole.OWNER) {
+      emitMessage("Only Owner Mode can load catalog to Cloud")
+      return
+    }
+    if (_isCatalogBusy.value) return
+    viewModelScope.launch {
+      _isCatalogBusy.value = true
+      try {
+        repository
+          .loadStarterCatalogToCloud(role)
+          .onSuccess { msg -> emitMessage(msg) }
+          .onFailure { err -> emitMessage("Catalog sync error: ${err.message ?: "Failed"}") }
+      } finally {
+        _isCatalogBusy.value = false
+      }
+    }
+  }
+
   fun openInventoryWithFilter(filter: InventoryFilter) {
     recordUserActivity()
     _inventoryFilter.value = filter
@@ -948,9 +1107,177 @@ class PharmacyViewModel(
     }
     viewModelScope.launch {
       repository.updatePins(newOwnerPin, newStaffPin, role)
-      emitMessage("6-digit security PINs updated")
+      emitMessage("6-Digit PIN updated & synced to Cloud")
     }
     return true
+  }
+
+  fun updateStaffPin(newStaffPin: String): Boolean {
+    recordUserActivity()
+    val role = _securityState.value.activeRole
+    if (role != UserRole.OWNER) {
+      emitMessage("Only Owner Mode can change Staff PIN")
+      return false
+    }
+    if (!PinConfig.isValidPin(newStaffPin)) {
+      emitMessage("Staff PIN must be exactly ${PinConfig.PIN_LENGTH} digits")
+      return false
+    }
+    val currentOwner = _securityState.value.pinConfig.ownerPin
+    if (newStaffPin == currentOwner) {
+      emitMessage("Staff PIN must be different from your Owner 6-digit PIN")
+      return false
+    }
+    viewModelScope.launch {
+      repository.updatePins(currentOwner, newStaffPin, role)
+      emitMessage("Staff Counter 6-digit PIN updated")
+    }
+    return true
+  }
+
+  private fun validateNewOwnerPinPair(newPin: String, confirmPin: String): String? {
+    if (!PinConfig.isValidPin(newPin)) {
+      return "New PIN must be exactly ${PinConfig.PIN_LENGTH} numeric digits."
+    }
+    if (newPin != confirmPin) {
+      return "New 6-digit PIN and Confirm PIN do not match."
+    }
+    if (newPin == _securityState.value.pinConfig.staffPin) {
+      return "Security PIN cannot match your Staff Counter PIN. Choose a different 6-digit PIN."
+    }
+    return null
+  }
+
+  fun changeOwnerPinWithCurrentPin(
+    currentPin: String,
+    newPin: String,
+    confirmPin: String,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit,
+  ) {
+    recordUserActivity()
+    val role = _securityState.value.activeRole
+    if (role != UserRole.OWNER) {
+      onError("Only Owner Mode can change the 6-digit PIN.")
+      return
+    }
+    val storedOwnerPin = _securityState.value.pinConfig.ownerPin
+    if (!PinConfig.isValidPin(currentPin)) {
+      onError("Enter your current 6-digit PIN.")
+      return
+    }
+    if (currentPin != storedOwnerPin) {
+      onError("Current 6-digit PIN is incorrect.")
+      return
+    }
+    validateNewOwnerPinPair(newPin, confirmPin)?.let { err ->
+      onError(err)
+      return
+    }
+    viewModelScope.launch {
+      repository
+        .changeOwnerSecurityPin(
+          newPin = newPin,
+          role = role,
+          auditDescription = "Changed 6-digit security PIN (verified current PIN) & synced to Cloud",
+        )
+        .onSuccess {
+          val msg = "6-Digit PIN updated & synced to Cloud"
+          emitMessage(msg)
+          onSuccess(msg)
+        }
+        .onFailure { err ->
+          onError(err.message ?: "Failed to update 6-digit PIN")
+        }
+    }
+  }
+
+  fun resetOwnerPinWithPassword(
+    password: String,
+    newPin: String,
+    confirmPin: String,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit,
+  ) {
+    recordUserActivity()
+    validateNewOwnerPinPair(newPin, confirmPin)?.let { err ->
+      onError(err)
+      return
+    }
+    val auth = googleAuthManager
+    if (auth == null) {
+      onError(FirebaseSafeInitializer.lastErrorDetail ?: "Firebase Auth is not initialized.")
+      return
+    }
+    viewModelScope.launch {
+      auth
+        .reauthenticateWithPassword(password)
+        .onFailure { err ->
+          onError(err.message ?: "Account password verification failed.")
+        }
+        .onSuccess {
+          val role = _securityState.value.activeRole ?: UserRole.OWNER
+          repository
+            .changeOwnerSecurityPin(
+              newPin = newPin,
+              role = role,
+              auditDescription = "Reset 6-digit security PIN via account password & synced to Cloud",
+            )
+            .onSuccess {
+              _securityState.update { it.copy(enteredPin = "", pinError = null, lockNotice = null) }
+              val msg = "6-Digit PIN updated & synced to Cloud"
+              emitMessage(msg)
+              onSuccess(msg)
+            }
+            .onFailure { err ->
+              onError(err.message ?: "Failed to save new 6-digit PIN.")
+            }
+        }
+    }
+  }
+
+  fun resetOwnerPinWithGoogle(
+    activityContext: Context,
+    newPin: String,
+    confirmPin: String,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit,
+  ) {
+    recordUserActivity()
+    validateNewOwnerPinPair(newPin, confirmPin)?.let { err ->
+      onError(err)
+      return
+    }
+    val auth = googleAuthManager
+    if (auth == null) {
+      onError(FirebaseSafeInitializer.lastErrorDetail ?: "Firebase Auth is not initialized.")
+      return
+    }
+    viewModelScope.launch {
+      auth
+        .reauthenticateWithGoogle(activityContext)
+        .onFailure { err ->
+          onError(err.message ?: "Google verification failed.")
+        }
+        .onSuccess {
+          val role = _securityState.value.activeRole ?: UserRole.OWNER
+          repository
+            .changeOwnerSecurityPin(
+              newPin = newPin,
+              role = role,
+              auditDescription = "Reset 6-digit security PIN via Google Sign-In & synced to Cloud",
+            )
+            .onSuccess {
+              _securityState.update { it.copy(enteredPin = "", pinError = null, lockNotice = null) }
+              val msg = "6-Digit PIN updated & synced to Cloud"
+              emitMessage(msg)
+              onSuccess(msg)
+            }
+            .onFailure { err ->
+              onError(err.message ?: "Failed to save new 6-digit PIN.")
+            }
+        }
+    }
   }
 
   suspend fun buildCsvExport(): String? {

@@ -65,12 +65,12 @@ class PharmacyRepository(
         dao.insertAuditLog(
           AuditLogEntity(
             actionType = "SYSTEM_INIT",
-            description = "Initialized ${allSeed.size} Indian pharmacy medicines offline",
+            description = "Initialized ${allSeed.size} Indian patent & branded medicines offline",
             role = UserRole.OWNER.badgeLabel,
             timestamp = now,
           )
         )
-      } else if (pinPreferences.getCatalogVersion() < CURRENT_CATALOG_VERSION) {
+      } else if (existingCount < 100 || pinPreferences.getCatalogVersion() < CURRENT_CATALOG_VERSION) {
         val existingNames =
           dao.getAllMedicinesOnce().map { it.brandName.trim().lowercase(Locale.ROOT) }.toSet()
         val missing =
@@ -82,7 +82,7 @@ class PharmacyRepository(
           dao.insertAuditLog(
             AuditLogEntity(
               actionType = "CATALOG_EXPANDED",
-              description = "Added ${missing.size} more Indian pharmacy medicines to catalog",
+              description = "Merged ${missing.size} Indian patent & branded medicines into inventory",
               role = UserRole.OWNER.badgeLabel,
               timestamp = now,
             )
@@ -93,8 +93,43 @@ class PharmacyRepository(
     }
   }
 
+  suspend fun loadStarterCatalogToCloud(role: UserRole): Result<String> = runCatching {
+    val now = System.currentTimeMillis()
+    val seedCatalog = SeedData.initialMedicines(now)
+    var addedCount = 0
+    seedMutex.withLock {
+      val existingNames =
+        dao.getAllMedicinesOnce().map { it.brandName.trim().lowercase(Locale.ROOT) }.toSet()
+      val missing =
+        seedCatalog.filter {
+          it.brandName.trim().lowercase(Locale.ROOT) !in existingNames
+        }
+      if (missing.isNotEmpty()) {
+        dao.insertMedicines(missing)
+        addedCount = missing.size
+      }
+      pinPreferences.setCatalogVersion(CURRENT_CATALOG_VERSION)
+    }
+
+    val allMedicines = dao.getAllMedicinesOnce()
+    syncManager?.pushMedicinesBatch(allMedicines)
+
+    dao.insertAuditLog(
+      AuditLogEntity(
+        actionType = "CATALOG_CLOUD_SYNC",
+        description =
+          "Loaded 500+ Patent Medicines catalog ($addedCount new added, ${allMedicines.size} total synced to Cloud)",
+        role = role.badgeLabel,
+        timestamp = now,
+      )
+    )
+    "Loaded ${allMedicines.size} medicines ($addedCount new added) & synced to Cloud"
+  }
+
   companion object {
-    private const val CURRENT_CATALOG_VERSION = 2
+    private const val CURRENT_CATALOG_VERSION = 3
+    private val invoiceStampFormatter: ThreadLocal<SimpleDateFormat> =
+      ThreadLocal.withInitial { SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US) }
   }
 
   suspend fun saveMedicine(medicine: MedicineEntity, role: UserRole) {
@@ -241,7 +276,7 @@ class PharmacyRepository(
         )
       }
 
-    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
+    val stamp = invoiceStampFormatter.get()?.format(Date(now)) ?: now.toString()
     val invoiceNo = "FMS-$stamp"
     val cleanCustomer = customerName.trim().ifEmpty { "Walk-in Customer" }
     val cleanMobile = customerMobile.trim()
@@ -274,7 +309,13 @@ class PharmacyRepository(
 
     syncManager?.let { sync ->
       sync.pushBill(savedInvoice, invoiceItems)
-      val updatedMeds = deductions.keys.mapNotNull { dao.getMedicineById(it) }
+      val updatedMeds =
+        cartItems.map { item ->
+          item.medicine.copy(
+            packQuantity = (item.medicine.packQuantity - item.quantity).coerceAtLeast(0),
+            updatedAt = now,
+          )
+        }
       sync.pushMedicinesBatch(updatedMeds)
     }
 
@@ -285,15 +326,42 @@ class PharmacyRepository(
     runCatching { invoiceItemsAdapter.fromJson(itemsJson) ?: emptyList() }.getOrDefault(emptyList())
 
   suspend fun updatePins(newOwnerPin: String, newStaffPin: String, role: UserRole) {
-    pinPreferences.updatePins(newOwnerPin, newStaffPin)
+    val now = System.currentTimeMillis()
+    pinPreferences.updatePins(newOwnerPin, newStaffPin, updatedAtMillis = now)
+    storeProfilePreferences.saveSecurityPinOnly(newOwnerPin, now)
     dao.insertAuditLog(
       AuditLogEntity(
         actionType = "PIN_CHANGED",
-        description = "Updated security PINs for Owner and Staff access",
+        description = "Updated 6-digit security PINs for Owner and Staff access",
         role = role.badgeLabel,
-        timestamp = System.currentTimeMillis(),
+        timestamp = now,
       )
     )
+    syncManager?.pushSecurityPin(newOwnerPin, now)
+  }
+
+  suspend fun changeOwnerSecurityPin(
+    newPin: String,
+    role: UserRole,
+    auditDescription: String,
+  ): Result<Unit> = runCatching {
+    require(PinConfig.isValidPin(newPin)) { "Security PIN must be exactly ${PinConfig.PIN_LENGTH} digits" }
+    val currentConfig = pinPreferences.getPinConfigOnce()
+    if (newPin == currentConfig.staffPin) {
+      throw IllegalArgumentException("Security PIN cannot match your Staff Counter PIN. Choose a different 6-digit PIN.")
+    }
+    val now = System.currentTimeMillis()
+    pinPreferences.updateOwnerPin(newPin, updatedAtMillis = now)
+    storeProfilePreferences.saveSecurityPinOnly(newPin, now)
+    dao.insertAuditLog(
+      AuditLogEntity(
+        actionType = "PIN_CHANGED",
+        description = auditDescription,
+        role = role.badgeLabel,
+        timestamp = now,
+      )
+    )
+    syncManager?.pushSecurityPin(newPin, now)
   }
 
   suspend fun saveStoreProfile(
@@ -306,6 +374,8 @@ class PharmacyRepository(
     activeUid: String?,
   ): StoreProfile {
     val now = System.currentTimeMillis()
+    val existing = storeProfilePreferences.getStoreProfileOnce()
+    val currentPin = existing.securityPin.ifBlank { pinPreferences.getPinConfigOnce().ownerPin }
     val profile =
       StoreProfile(
         storeName = storeName.trim(),
@@ -313,6 +383,7 @@ class PharmacyRepository(
         phoneNumber = phoneNumber.trim(),
         dlNumber = dlNumber.trim(),
         gstin = gstin.trim(),
+        securityPin = currentPin,
         updatedAt = now,
       )
     storeProfilePreferences.saveStoreProfile(profile, syncedUid = activeUid)
@@ -331,7 +402,7 @@ class PharmacyRepository(
   suspend fun exportCsvContent(role: UserRole): String {
     val list = dao.getAllMedicinesOnce()
     val sb = StringBuilder()
-    sb.appendLine("Brand Name,Salt,Dosage Form,Storage Rack,Batch No,Expiry,Pack Qty,MRP")
+    sb.appendLine("Brand Name,Salt,Dosage Form,Storage Rack,Batch No,Expiry,Pack Qty,MRP,Manufacturer,Category,Purchase Price,GST %")
     for (med in list) {
       sb.appendLine(
         listOf(
@@ -343,6 +414,10 @@ class PharmacyRepository(
             csvEscape(med.expiryMonthYear),
             med.packQuantity.toString(),
             String.format(Locale.US, "%.2f", med.mrp),
+            csvEscape(med.manufacturer),
+            csvEscape(med.category),
+            String.format(Locale.US, "%.2f", med.purchasePrice),
+            med.gstPercent.toString(),
           )
           .joinToString(",")
       )

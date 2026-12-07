@@ -13,6 +13,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
@@ -30,6 +31,8 @@ data class CloudAuthUser(
   val displayName: String,
   val email: String,
   val providerLabel: String = "Email",
+  val hasPasswordProvider: Boolean = false,
+  val hasGoogleProvider: Boolean = false,
 )
 
 class GoogleAuthManager(private val appContext: Context) {
@@ -73,9 +76,7 @@ class GoogleAuthManager(private val appContext: Context) {
 
   private fun webClientIdResult(): Result<String> =
     try {
-      val resId =
-        appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
-      val clientId = if (resId != 0) appContext.getString(resId).trim() else ""
+      val clientId = FirebaseSafeInitializer.resolveWebClientId(appContext)
       if (clientId.isBlank()) {
         Result.failure(
           IllegalStateException("default_web_client_id is missing or empty. Check google-services.json.")
@@ -86,7 +87,7 @@ class GoogleAuthManager(private val appContext: Context) {
     } catch (t: Throwable) {
       Result.failure(
         IllegalStateException(
-          "Failed to read default_web_client_id: ${t::class.java.simpleName}: ${t.message}",
+          "Failed to resolve default_web_client_id: ${t::class.java.simpleName}: ${t.message}",
           t,
         )
       )
@@ -261,6 +262,98 @@ class GoogleAuthManager(private val appContext: Context) {
     }
   }
 
+  suspend fun reauthenticateWithPassword(password: String): Result<Unit> {
+    if (password.isBlank()) {
+      return Result.failure(IllegalArgumentException("Enter your account password to verify."))
+    }
+    val auth =
+      FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
+        return Result.failure(err)
+      }
+    val user =
+      auth.currentUser
+        ?: return Result.failure(IllegalStateException("No signed-in account found. Please sign in first."))
+    val email =
+      user.email?.trim()?.takeIf { it.isNotBlank() }
+        ?: return Result.failure(
+          IllegalStateException("No email address linked to this account. Verify using Google Sign-In instead.")
+        )
+    return try {
+      val credential = EmailAuthProvider.getCredential(email, password)
+      user.reauthenticate(credential).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: FirebaseAuthException) {
+      val msg =
+        if (e.errorCode in setOf("ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD")) {
+          "Incorrect account password. Please try again."
+        } else {
+          formatFirebaseAuthError(e)
+        }
+      Result.failure(Exception(msg, e))
+    } catch (t: Throwable) {
+      val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
+      Result.failure(Exception(detail, t))
+    }
+  }
+
+  suspend fun reauthenticateWithGoogle(activityContext: Context): Result<Unit> {
+    val auth =
+      FirebaseSafeInitializer.safeAuthResult(appContext).getOrElse { err ->
+        return Result.failure(err)
+      }
+    val user =
+      auth.currentUser
+        ?: return Result.failure(IllegalStateException("No signed-in account found. Please sign in first."))
+    val credManager =
+      safeCredentialManagerResult().getOrElse { err ->
+        return Result.failure(err)
+      }
+    val clientId =
+      webClientIdResult().getOrElse { err ->
+        return Result.failure(err)
+      }
+    return try {
+      val credential =
+        try {
+          val signInOption = GetSignInWithGoogleOption.Builder(clientId).build()
+          val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+          credManager.getCredential(activityContext, request).credential
+        } catch (primaryErr: NoCredentialException) {
+          Log.w("GoogleAuthManager", "GetSignInWithGoogleOption found no credential; trying GetGoogleIdOption", primaryErr)
+          val fallbackOption =
+            GetGoogleIdOption.Builder()
+              .setFilterByAuthorizedAccounts(false)
+              .setServerClientId(clientId)
+              .build()
+          val fallbackRequest = GetCredentialRequest.Builder().addCredentialOption(fallbackOption).build()
+          credManager.getCredential(activityContext, fallbackRequest).credential
+        }
+      if (credential is CustomCredential &&
+        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+      ) {
+        val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+        val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+        user.reauthenticate(firebaseCredential).await()
+        Result.success(Unit)
+      } else {
+        Result.failure(IllegalStateException("Unexpected credential type: ${credential.type}"))
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: GetCredentialCancellationException) {
+      Result.failure(Exception("Google verification cancelled.", e))
+    } catch (e: FirebaseAuthException) {
+      Result.failure(Exception(formatFirebaseAuthError(e), e))
+    } catch (e: GetCredentialException) {
+      Result.failure(Exception("Google verification failed (${e.type}): ${e.message ?: e.toString()}", e))
+    } catch (t: Throwable) {
+      val detail = "${t::class.java.simpleName}: ${t.message ?: t.localizedMessage ?: t.toString()}"
+      Result.failure(Exception(detail, t))
+    }
+  }
+
   suspend fun signOut(beforeSignOutCleanup: suspend () -> Unit) {
     withContext(NonCancellable) {
       runCatching { beforeSignOutCleanup() }
@@ -306,17 +399,26 @@ class GoogleAuthManager(private val appContext: Context) {
         "Network unavailable. Check your internet connection and try again."
       "ERROR_TOO_MANY_REQUESTS" ->
         "Too many failed sign-in attempts. Please wait a moment or tap 'Forgot Password?'."
+      "ERROR_USER_MISMATCH" ->
+        "The selected account does not match the currently signed-in account."
       else -> "${e.errorCode}: ${e.message ?: e.localizedMessage ?: "Authentication failed"}"
     }
   }
 
   private fun FirebaseUser.toCloudAuthUser(): CloudAuthUser {
     val isGoogle = providerData.any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
+    val isPassword = providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
     return CloudAuthUser(
       uid = uid,
       displayName = displayName?.takeIf { it.isNotBlank() } ?: (email ?: "Store Account"),
       email = email.orEmpty(),
-      providerLabel = if (isGoogle) "Google" else "Email",
+      providerLabel = when {
+        isGoogle && isPassword -> "Google + Email"
+        isGoogle -> "Google"
+        else -> "Email"
+      },
+      hasPasswordProvider = isPassword || (!isGoogle && !email.isNullOrBlank()),
+      hasGoogleProvider = isGoogle,
     )
   }
 }

@@ -23,6 +23,7 @@ data class FirestoreStoreProfile(
   val phoneNumber: String = "",
   val dlNumber: String = "",
   val gstin: String = "",
+  val securityPin: String = "",
   val updatedAtMillis: Long = 0L,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -41,6 +42,10 @@ data class FirestoreMedicine(
   val packQuantity: Long = 0L,
   val expiryMonthYear: String = "",
   val mrp: Double = 0.0,
+  val manufacturer: String = "",
+  val category: String = "",
+  val purchasePrice: Double = 0.0,
+  val gstPercent: Long = 12L,
   val updatedAtMillis: Long = 0L,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -89,27 +94,49 @@ object FirestoreKeyUtils {
     return slug.ifEmpty { "bill_${System.currentTimeMillis()}" }
   }
 
-  fun StoreProfile.toFirestoreCreateMap(uid: String): Map<String, Any> =
+  fun StoreProfile.toFirestoreCreateMap(uid: String): Map<String, Any> {
+    val map =
+      mutableMapOf<String, Any>(
+        "userId" to uid,
+        "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
+        "storeAddress" to storeAddress.trim().take(300),
+        "phoneNumber" to phoneNumber.trim().take(40),
+        "dlNumber" to dlNumber.trim().take(80),
+        "gstin" to gstin.trim().take(40),
+        "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+    val cleanPin = securityPin.trim().take(6)
+    if (cleanPin.isNotBlank()) {
+      map["securityPin"] = cleanPin
+    }
+    return map
+  }
+
+  fun StoreProfile.toFirestoreUpdateMap(): Map<String, Any> {
+    val map =
+      mutableMapOf<String, Any>(
+        "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
+        "storeAddress" to storeAddress.trim().take(300),
+        "phoneNumber" to phoneNumber.trim().take(40),
+        "dlNumber" to dlNumber.trim().take(80),
+        "gstin" to gstin.trim().take(40),
+        "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+    val cleanPin = securityPin.trim().take(6)
+    if (cleanPin.isNotBlank()) {
+      map["securityPin"] = cleanPin
+    }
+    return map
+  }
+
+  fun toFirestoreSecurityPinMap(uid: String, securityPin: String, updatedAtMillis: Long): Map<String, Any> =
     mapOf(
       "userId" to uid,
-      "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
-      "storeAddress" to storeAddress.trim().take(300),
-      "phoneNumber" to phoneNumber.trim().take(40),
-      "dlNumber" to dlNumber.trim().take(80),
-      "gstin" to gstin.trim().take(40),
-      "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
-      "createdAt" to FieldValue.serverTimestamp(),
-      "updatedAt" to FieldValue.serverTimestamp(),
-    )
-
-  fun StoreProfile.toFirestoreUpdateMap(): Map<String, Any> =
-    mapOf(
-      "storeName" to storeName.trim().take(140).ifBlank { "My Medical Store" },
-      "storeAddress" to storeAddress.trim().take(300),
-      "phoneNumber" to phoneNumber.trim().take(40),
-      "dlNumber" to dlNumber.trim().take(80),
-      "gstin" to gstin.trim().take(40),
-      "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
+      "securityPin" to securityPin.trim().take(6),
+      "updatedAtMillis" to updatedAtMillis.coerceAtLeast(0L),
       "updatedAt" to FieldValue.serverTimestamp(),
     )
 
@@ -120,6 +147,7 @@ object FirestoreKeyUtils {
       phoneNumber = phoneNumber.trim(),
       dlNumber = dlNumber.trim(),
       gstin = gstin.trim(),
+      securityPin = securityPin.trim().take(6),
       updatedAt = updatedAtMillis.takeIf { it > 0L } ?: (updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
     )
 
@@ -128,7 +156,8 @@ object FirestoreKeyUtils {
       local.storeAddress.trim() != cloud.storeAddress.trim() ||
       local.phoneNumber.trim() != cloud.phoneNumber.trim() ||
       local.dlNumber.trim() != cloud.dlNumber.trim() ||
-      local.gstin.trim() != cloud.gstin.trim()
+      local.gstin.trim() != cloud.gstin.trim() ||
+      local.securityPin.trim() != cloud.securityPin.trim()
 
   fun MedicineEntity.toFirestoreCreateMap(uid: String): Map<String, Any> =
     mapOf(
@@ -141,6 +170,10 @@ object FirestoreKeyUtils {
       "packQuantity" to packQuantity.coerceAtLeast(0).toLong(),
       "expiryMonthYear" to expiryMonthYear.trim().take(16),
       "mrp" to mrp.coerceAtLeast(0.0),
+      "manufacturer" to manufacturer.trim().take(100),
+      "category" to category.trim().take(60),
+      "purchasePrice" to purchasePrice.coerceAtLeast(0.0),
+      "gstPercent" to gstPercent.toLong(),
       "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
       "createdAt" to FieldValue.serverTimestamp(),
       "updatedAt" to FieldValue.serverTimestamp(),
@@ -156,6 +189,10 @@ object FirestoreKeyUtils {
       "packQuantity" to packQuantity.coerceAtLeast(0).toLong(),
       "expiryMonthYear" to expiryMonthYear.trim().take(16),
       "mrp" to mrp.coerceAtLeast(0.0),
+      "manufacturer" to manufacturer.trim().take(100),
+      "category" to category.trim().take(60),
+      "purchasePrice" to purchasePrice.coerceAtLeast(0.0),
+      "gstPercent" to gstPercent.toLong(),
       "updatedAtMillis" to updatedAt.coerceAtLeast(0L),
       "updatedAt" to FieldValue.serverTimestamp(),
     )
@@ -172,6 +209,10 @@ object FirestoreKeyUtils {
       expiryMonthYear = expiryMonthYear,
       mrp = mrp.coerceAtLeast(0.0),
       updatedAt = updatedAtMillis.takeIf { it > 0L } ?: (updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
+      manufacturer = manufacturer,
+      category = category,
+      purchasePrice = purchasePrice.coerceAtLeast(0.0),
+      gstPercent = gstPercent.toInt().takeIf { it == 5 || it == 12 } ?: 12,
     )
 
   fun hasMedicineContentChanged(local: MedicineEntity, cloud: FirestoreMedicine): Boolean =
@@ -182,7 +223,11 @@ object FirestoreKeyUtils {
       local.batchNo != cloud.batchNo ||
       local.packQuantity != cloud.packQuantity.toInt().coerceAtLeast(0) ||
       local.expiryMonthYear != cloud.expiryMonthYear ||
-      abs(local.mrp - cloud.mrp) > 0.001
+      abs(local.mrp - cloud.mrp) > 0.001 ||
+      local.manufacturer != cloud.manufacturer ||
+      local.category != cloud.category ||
+      abs(local.purchasePrice - cloud.purchasePrice) > 0.001 ||
+      local.gstPercent != cloud.gstPercent.toInt()
 
   fun SaleInvoiceEntity.toFirestoreCreateMap(
     uid: String,

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
@@ -83,6 +84,7 @@ fun AdminScreen(
   storeProfile: StoreProfile,
   auditLogs: List<AuditLogEntity>,
   cloudAccountState: CloudAccountUiState,
+  isLoadingCatalogToCloud: Boolean,
   onSaveStoreProfile: (String, String, String, String, String) -> Boolean,
   onSignInWithEmail: (String, String) -> Unit,
   onSignUpWithEmail: (String, String) -> Unit,
@@ -90,7 +92,9 @@ fun AdminScreen(
   onGoogleSignIn: () -> Unit,
   onGoogleSignOut: () -> Unit,
   onSyncNow: () -> Unit,
-  onUpdatePins: (String, String) -> Boolean,
+  onLoadStarterCatalogToCloud: () -> Unit,
+  onOpenChangePinDialog: () -> Unit,
+  onUpdateStaffPin: (String) -> Boolean,
   onBackupJson: () -> Unit,
   onRestoreJson: () -> Unit,
   onExportCsv: () -> Unit,
@@ -106,7 +110,6 @@ fun AdminScreen(
   var passwordVisible by remember { mutableStateOf(false) }
   var isSignUpMode by remember { mutableStateOf(false) }
 
-  var ownerPinInput by remember { mutableStateOf("") }
   var staffPinInput by remember { mutableStateOf("") }
   var roleFilter by remember { mutableStateOf<String?>(null) }
 
@@ -530,6 +533,26 @@ fun AdminScreen(
                 Text("Logout", style = MaterialTheme.typography.labelMedium)
               }
             }
+
+            OutlinedButton(
+              onClick = onLoadStarterCatalogToCloud,
+              enabled = !isLoadingCatalogToCloud && syncState !is CloudSyncState.Syncing,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .minimumInteractiveComponentSize()
+                  .testTag("settings_load_500_catalog_btn"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              if (isLoadingCatalogToCloud) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Syncing 500+ Medicines to Cloud...", style = MaterialTheme.typography.labelLarge)
+              } else {
+                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Load 500+ Patent Medicines to Cloud", style = MaterialTheme.typography.labelLarge)
+              }
+            }
           }
         }
       }
@@ -585,21 +608,47 @@ fun AdminScreen(
       }
     }
 
-    // PIN Management Card (6-digit masked inputs, zero hints)
+    // Security & 6-Digit PIN Card
     item {
       Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.testTag("security_pin_card"),
       ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Text("Change Security PINs (6 Digits)", style = MaterialTheme.typography.titleMedium)
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Text("Security & 6-Digit PIN", style = MaterialTheme.typography.titleMedium)
+            }
+            Surface(
+              color = MaterialTheme.colorScheme.primaryContainer,
+              shape = RoundedCornerShape(8.dp),
+            ) {
+              Text(
+                text = "••••••",
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
           }
+
+          Text(
+            text = "Protect your store with a hidden 6-digit security PIN. Changes sync immediately to Cloud Firestore so your new PIN works on every phone or laptop.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
 
           if (pinConfig.legacyPinsReset) {
             Surface(
@@ -608,7 +657,7 @@ fun AdminScreen(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = "Old 4-digit PINs were automatically reset. Enter new 6-digit PINs below.",
+                text = "Old 4-digit PINs were automatically reset. Tap 'Change 6-Digit PIN' below to set a new 6-digit PIN.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -616,23 +665,32 @@ fun AdminScreen(
             }
           }
 
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(
-              modifier = Modifier.weight(1f),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              OutlinedTextField(
-                value = ownerPinInput,
-                onValueChange = { ownerPinInput = it.filter(Char::isDigit).take(PinConfig.PIN_LENGTH) },
-                label = { Text("New Owner PIN") },
-                placeholder = { Text("••••••") },
-                visualTransformation = PasswordVisualTransformation('\u2022'),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("owner_pin_input"),
-              )
-              PinDotsIndicator(enteredCount = ownerPinInput.length)
-            }
+          Button(
+            onClick = onOpenChangePinDialog,
+            modifier =
+              Modifier.fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("open_change_pin_dialog_btn"),
+            shape = RoundedCornerShape(12.dp),
+          ) {
+            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Change 6-Digit PIN", style = MaterialTheme.typography.labelLarge)
+          }
+
+          HorizontalDivider()
+
+          Text(
+            text = "Staff Counter Access PIN (6 Digits)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
             Column(
               modifier = Modifier.weight(1f),
               verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -649,19 +707,21 @@ fun AdminScreen(
               )
               PinDotsIndicator(enteredCount = staffPinInput.length)
             }
-          }
 
-          Button(
-            onClick = {
-              if (onUpdatePins(ownerPinInput, staffPinInput)) {
-                ownerPinInput = ""
-                staffPinInput = ""
-              }
-            },
-            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("save_pins_btn"),
-            shape = RoundedCornerShape(12.dp),
-          ) {
-            Text("Save 6-Digit PINs")
+            OutlinedButton(
+              onClick = {
+                if (onUpdateStaffPin(staffPinInput)) {
+                  staffPinInput = ""
+                }
+              },
+              modifier =
+                Modifier.padding(top = 6.dp)
+                  .minimumInteractiveComponentSize()
+                  .testTag("save_staff_pin_btn"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Text("Save Staff")
+            }
           }
         }
       }

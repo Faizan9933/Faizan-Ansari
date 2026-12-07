@@ -71,6 +71,8 @@ fun MedicineEditorDialog(
   val isEditing = initialMedicine != null
   var brandName by remember(initialMedicine) { mutableStateOf(initialMedicine?.brandName.orEmpty()) }
   var salt by remember(initialMedicine) { mutableStateOf(initialMedicine?.saltComposition.orEmpty()) }
+  var manufacturer by remember(initialMedicine) { mutableStateOf(initialMedicine?.manufacturer.orEmpty()) }
+  var category by remember(initialMedicine) { mutableStateOf(initialMedicine?.category.orEmpty()) }
   var dosageForm by remember(initialMedicine) {
     mutableStateOf(DosageForm.fromLabel(initialMedicine?.dosageForm ?: DosageForm.TABLET.label))
   }
@@ -90,6 +92,14 @@ fun MedicineEditorDialog(
       }.orEmpty()
     )
   }
+  var purchaseText by remember(initialMedicine) {
+    mutableStateOf(
+      initialMedicine?.purchasePrice?.takeIf { it > 0.0 }?.let {
+        if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
+      }.orEmpty()
+    )
+  }
+  var gstPercent by remember(initialMedicine) { mutableStateOf(initialMedicine?.gstPercent ?: 12) }
   var formError by remember { mutableStateOf<String?>(null) }
   var confirmDelete by remember { mutableStateOf(false) }
 
@@ -242,18 +252,75 @@ fun MedicineEditorDialog(
           )
         }
 
-        OutlinedTextField(
-          value = mrpText,
-          onValueChange = { input ->
-            mrpText = input.filter { it.isDigit() || it == '.' }
-            formError = null
-          },
-          label = { Text("MRP (₹) *") },
-          prefix = { Text("₹") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("med_mrp_input"),
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = manufacturer,
+            onValueChange = {
+              manufacturer = it
+              formError = null
+            },
+            label = { Text("Manufacturer") },
+            placeholder = { Text("e.g., Cipla") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("med_manufacturer_input"),
+          )
+          OutlinedTextField(
+            value = category,
+            onValueChange = {
+              category = it
+              formError = null
+            },
+            label = { Text("Category") },
+            placeholder = { Text("Fever & Pain") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("med_category_input"),
+          )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = mrpText,
+            onValueChange = { input ->
+              mrpText = input.filter { it.isDigit() || it == '.' }
+              formError = null
+            },
+            label = { Text("MRP (₹) *") },
+            prefix = { Text("₹") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("med_mrp_input"),
+          )
+          OutlinedTextField(
+            value = purchaseText,
+            onValueChange = { input ->
+              purchaseText = input.filter { it.isDigit() || it == '.' }
+              formError = null
+            },
+            label = { Text("Purchase (₹)") },
+            prefix = { Text("₹") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("med_purchase_input"),
+          )
+        }
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "GST %",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          listOf(5, 12).forEach { pct ->
+            FilterChip(
+              selected = gstPercent == pct,
+              onClick = { gstPercent = pct },
+              label = { Text("$pct%") },
+            )
+          }
+        }
 
         if (isEditing && onDelete != null) {
           OutlinedButton(
@@ -283,6 +350,8 @@ fun MedicineEditorDialog(
             !isValidExpiryMmYy(expiryField.text) -> formError = "Expiry must be in MM/YY format (e.g., 08/27)"
             mrp == null || mrp <= 0.0 -> formError = "Enter valid MRP greater than 0"
             else -> {
+              val parsedPurchase = purchaseText.toDoubleOrNull()?.coerceAtLeast(0.0)
+                ?: ((mrp * 0.78 * 100.0).toInt() / 100.0)
               onSave(
                 MedicineEntity(
                   id = initialMedicine?.id ?: 0L,
@@ -294,6 +363,10 @@ fun MedicineEditorDialog(
                   packQuantity = qty,
                   expiryMonthYear = expiryField.text.trim(),
                   mrp = mrp,
+                  manufacturer = manufacturer.trim(),
+                  category = category.trim(),
+                  purchasePrice = parsedPurchase,
+                  gstPercent = gstPercent,
                 )
               )
               onDismiss()
